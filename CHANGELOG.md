@@ -5,6 +5,17 @@ All notable changes to the **`trustline-sdk`** crate are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Example contract `trustlined-timelock` (not published): OpenZeppelin's timelock controller
+  (`stellar-governance` 0.8) whose `schedule` requires a Trustline proof for the proposer, with a
+  delay and a Trustline requirement per operation (target + function name). Operations on the
+  timelock itself always need a proof and the default delay; reconfiguring an operation needs its
+  current delay; `cancel` and `execute` never need a proof. Besides the proposers,
+  `cancellers` passed to the constructor can veto any operation. No change to the `trustline-sdk` crate.
+
 ## [0.3.0] - 2026-12-10
 
 ### Changed

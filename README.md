@@ -14,6 +14,7 @@ A Rust / Soroban SDK for protecting Stellar smart contracts from unauthorized ac
 - ✅ **SEP-41 / native SAC examples** — Payment Forwarder for guarded transfers
 - ✅ **Firewall gateway example** — Trustline Firewall with owner / operators / `public_forward` + generic `forward`
 - ✅ **Flexible Integration** — Point at any deployed Validation Engine instance
+- ✅ **Trustline-protected timelock** — OpenZeppelin timelock whose proposals need a Trustline proof, with a delay per operation
 
 ## Installation
 
@@ -272,6 +273,36 @@ firewall.forward(
 
 > Soroban has no catch-all fallback: `forward` is the idiomatic generic forwarder.
 
+### Trustline-protected timelock
+
+OpenZeppelin's timelock controller (`stellar-governance` 0.8) whose `schedule` needs a Trustline proof for the proposer, with a delay and a Trustline requirement per operation. See [`contracts/trustlined-timelock`](contracts/trustlined-timelock).
+
+Make it the admin of your protected contracts and of their Validation Engine. Their admin functions then need no `require_trustline!` of their own, since a timelock or a multisig could not obtain a proof as sender. Trustline checks the **proposer** when an operation is scheduled, and the proof covers the whole `schedule` call (target, function, args, predecessor, salt, delay). Proposers must therefore be accounts that can authenticate with Trustline.
+
+Each operation, identified by its target contract and function name, has a delay (in ledgers) and a Trustline requirement:
+
+| Operation | Delay | Trustline proof to schedule |
+|---|---|---|
+| Not configured | `get_default_delay()` | required |
+| Configured (`set_operation_config`) | its own delay, at least `get_min_delay()` | as configured |
+| On the timelock itself (roles, delays, configuration) | at least `get_default_delay()`, and at least the current delay of the operation being reconfigured | always required, not configurable |
+| `cancel` (cancellers), `execute` (executors, or anyone if there are none) | — | never |
+
+Initial configurations are passed to the constructor. After that, they change only through the timelock.
+
+Recommended configuration for a Validation Engine whose admin is the timelock. The engine's own `pause` stays outside the timelock and outside Trustline, held by its pausers so that it can act at once.
+
+| Engine operation | Delay | Trustline |
+|---|---|---|
+| `upgrade`, `set_validation_configuration`, `update_validation_registry`, `set_auditor`, `begin_admin_transfer`, `change_admin_transfer_delay` | long (default) | yes |
+| `grant_pauser`, `revoke_pauser` | default | yes |
+| `accept_admin_transfer` | default | **no**: it only completes a transfer the current admin started |
+| `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
+
+Constructor: `(min_delay, default_delay, proposers, executors, cancellers, admin, configs, validation_engine)`. Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay. Pass `admin = None` so that the timelock administers itself.
+
+Soroban does not let a contract call itself. An operation on the timelock itself is therefore scheduled as usual, and once ready it is executed by calling the admin function directly (`set_operation_config`, `grant_role`, …) with the timelock's authorization, as in OpenZeppelin's `timelock-controller` example. The timelock's `__check_auth` accepts the call only if the matching operation is ready, and marks it as done.
+
 ## Build
 
 ```sh
@@ -281,7 +312,7 @@ stellar contract build
 
 Requires the [Stellar CLI](https://developers.stellar.org/docs/tools/cli).
 
-This repo is **self-contained**: runtime dependencies are `soroban-sdk` and the local `trustline-sdk` crate only. Example contracts (`payment-forwarder`, `trustline-firewall`) are templates — deploy a Validation Engine from [stellar-validation-engine](https://github.com/TrustLine-id/stellar-validation-engine) separately. End-to-end tests (oracle `add_tx` → guarded invoke) live in that repo.
+This repo is **self-contained**: runtime dependencies are `soroban-sdk` and the local `trustline-sdk` crate only, plus the OpenZeppelin `stellar-access` / `stellar-governance` / `stellar-macros` 0.8 crates for the timelock. Example contracts (`payment-forwarder`, `trustline-firewall`, `trustlined-timelock`) are templates — deploy a Validation Engine from [stellar-validation-engine](https://github.com/TrustLine-id/stellar-validation-engine) separately. End-to-end tests (oracle `add_tx` → guarded invoke) live in that repo.
 
 ## Publishing
 

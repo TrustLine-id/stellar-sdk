@@ -1,0 +1,503 @@
+#![no_std]
+
+//! Trustline-protected timelock.
+//!
+//! OpenZeppelin's `TimelockController` for Soroban (the `timelock` module of `stellar-governance`, built
+//! on its `examples/timelock-controller`, MIT) whose proposals need a Trustline proof, with a delay and a
+//! Trustline requirement configured per operation (target contract + function name).
+//!
+//! Meant to hold the admin of Trustline-protected contracts (and of their Validation Engine), so that
+//! their admin functions no longer run `require_trustline!` themselves: Trustline checks the proposer
+//! when an operation is scheduled, and the proof covers the whole `schedule` call (target, function,
+//! args, predecessor, salt, delay). Proposers are therefore accounts that can authenticate with
+//! Trustline.
+//!
+//! # Delays (in ledgers)
+//!
+//! - `get_min_delay` (OpenZeppelin) is the floor: no operation can be scheduled with a shorter delay.
+//! - `get_default_delay` applies to every operation without a configuration, and to every operation on
+//!   the timelock itself.
+//! - `set_operation_config` sets a delay (at least the floor) and whether a Trustline proof is required
+//!   for one function of one target, e.g. a short delay and no proof for `unpause` on a Validation
+//!   Engine.
+//!
+//! # Safety rules
+//!
+//! - Operations on the timelock itself (roles, delays, configuration) always need a Trustline proof and
+//!   at least the default delay; they cannot be configured.
+//! - Changing the configuration of an operation needs at least its current delay, so a delay can never
+//!   be shortened faster than it runs.
+//! - `cancel` and `execute` never need a Trustline proof.
+//! - Deploy it with `admin = None`, so that the timelock administers itself.
+//!
+//! # Self-administration
+//!
+//! Soroban does not let a contract call itself, so an operation on the timelock is scheduled as usual
+//! and then executed by calling the admin function directly (`set_operation_config`, `grant_role`,
+//! ...): the admin is the timelock, and its `__check_auth` accepts the call only if the matching
+//! operation is ready, marking it as done (see OpenZeppelin's `timelock-controller` example).
+
+use soroban_sdk::{
+    auth::{Context, ContractContext, CustomAccountInterface},
+    contract, contracterror, contractevent, contractimpl, contracttype,
+    crypto::Hash,
+    panic_with_error, symbol_short, Address, BytesN, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
+};
+use stellar_access::access_control::{
+    ensure_role, get_role_member_count, grant_role_no_auth, set_admin, AccessControl,
+};
+use stellar_governance::timelock::{
+    cancel_operation, execute_operation, get_min_delay, schedule_operation, set_execute_operation,
+    set_min_delay, Operation, OperationState, Timelock, TimelockError,
+};
+use stellar_macros::{only_admin, only_role};
+use trustline_sdk::{
+    require_trustline, set_validation_engine, validation_engine as read_validation_engine,
+};
+
+const PROPOSER_ROLE: Symbol = symbol_short!("proposer");
+const EXECUTOR_ROLE: Symbol = symbol_short!("executor");
+const CANCELLER_ROLE: Symbol = symbol_short!("canceller");
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum TrustlinedTimelockError {
+    /// `__check_auth` received a different number of contexts and operation metadata.
+    Mismatch = 5000,
+    /// The delay is shorter than the operation requires.
+    DelayTooShort = 5001,
+    /// Operations on the timelock itself cannot be configured.
+    SelfOperationNotConfigurable = 5002,
+    /// The default delay is below the floor, or the floor above the default delay.
+    InvalidDefaultDelay = 5003,
+    /// A scheduled `set_operation_config` / `clear_operation_config` does not start with a target and
+    /// a function name.
+    InvalidConfigArgs = 5004,
+}
+
+/// Delay and Trustline requirement of one operation (target + function name), as passed to the
+/// constructor.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OperationConfig {
+    pub target: Address,
+    pub function: Symbol,
+    pub delay: u32,
+    pub trustline_required: bool,
+}
+
+/// What it takes to schedule an operation.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OperationRequirements {
+    pub delay: u32,
+    pub trustline_required: bool,
+}
+
+/// `predecessor` and `salt` of a scheduled operation on the timelock itself, and its executor, passed as
+/// the "signature" of the timelock when one of its admin functions is called (see `__check_auth`).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct OperationMeta {
+    pub predecessor: BytesN<32>,
+    pub salt: BytesN<32>,
+    pub executor: Option<Address>,
+}
+
+#[contracttype]
+#[derive(Clone)]
+enum DataKey {
+    DefaultDelay,
+    /// Per-operation configuration, in instance storage (a handful of entries, kept alive with the
+    /// contract).
+    Config(Address, Symbol),
+}
+
+#[contractevent(topics = ["tl_lock", "op_config"], data_format = "vec")]
+pub struct OperationConfigChanged {
+    pub target: Address,
+    pub function: Symbol,
+    pub delay: u32,
+    pub trustline_required: bool,
+}
+
+#[contractevent(topics = ["tl_lock", "op_clear"], data_format = "vec")]
+pub struct OperationConfigCleared {
+    pub target: Address,
+    pub function: Symbol,
+}
+
+#[contractevent(topics = ["tl_lock", "def_delay"], data_format = "vec")]
+pub struct DefaultDelayChanged {
+    pub old_delay: u32,
+    pub new_delay: u32,
+}
+
+#[contract]
+pub struct TrustlinedTimelock;
+
+#[contractimpl]
+impl CustomAccountInterface for TrustlinedTimelock {
+    type Error = TimelockError;
+    type Signature = Vec<OperationMeta>;
+
+    /// Accepts a call of one of the timelock's own admin functions only if the matching operation was
+    /// scheduled and is ready, and marks it as done. The executor, if executors are set, must hold the
+    /// role and authorize the execution.
+    fn __check_auth(
+        e: Env,
+        _signature_payload: Hash<32>,
+        context_meta: Vec<OperationMeta>,
+        auth_contexts: Vec<Context>,
+    ) -> Result<(), Self::Error> {
+        if auth_contexts.len() != context_meta.len() {
+            panic_with_error!(&e, TrustlinedTimelockError::Mismatch);
+        }
+        for (context, meta) in auth_contexts.iter().zip(context_meta) {
+            match context {
+                Context::Contract(ContractContext {
+                    contract,
+                    fn_name,
+                    args,
+                }) => {
+                    if contract != e.current_contract_address() {
+                        panic_with_error!(&e, TimelockError::Unauthorized)
+                    }
+                    if get_role_member_count(&e, &EXECUTOR_ROLE) != 0 {
+                        let args_for_auth = (
+                            Symbol::new(&e, "execute_op"),
+                            contract.clone(),
+                            fn_name.clone(),
+                            args.clone(),
+                            meta.predecessor.clone(),
+                            meta.salt.clone(),
+                        )
+                            .into_val(&e);
+                        let executor = meta.executor.expect("Executor must be present");
+                        ensure_role(&e, &EXECUTOR_ROLE, &executor);
+                        executor.require_auth_for_args(args_for_auth);
+                    }
+                    let op = Operation {
+                        target: contract,
+                        function: fn_name,
+                        args,
+                        predecessor: meta.predecessor,
+                        salt: meta.salt,
+                    };
+                    set_execute_operation(&e, &op);
+                }
+                _ => panic_with_error!(&e, TimelockError::Unauthorized),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[contractimpl]
+impl TrustlinedTimelock {
+    /// * `min_delay` - Floor for every operation, in ledgers.
+    /// * `default_delay` - Delay of unconfigured operations and of operations on the timelock itself;
+    ///   at least `min_delay`.
+    /// * `proposers` - Accounts allowed to schedule (and cancel); they must be able to authenticate
+    ///   with Trustline.
+    /// * `executors` - Accounts allowed to execute ready operations (none: anyone can).
+    /// * `cancellers` - Accounts allowed to cancel only, besides the proposers: e.g. a multisig that can
+    ///   veto any operation during its delay.
+    /// * `admin` - Optional external admin; should be `None` (the timelock administers itself).
+    /// * `configs` - Initial per-operation configurations (e.g. `unpause` on the Validation Engine).
+    /// * `validation_engine` - Validation Engine checking the proposals.
+    #[allow(clippy::too_many_arguments)]
+    pub fn __constructor(
+        e: &Env,
+        min_delay: u32,
+        default_delay: u32,
+        proposers: Vec<Address>,
+        executors: Vec<Address>,
+        cancellers: Vec<Address>,
+        admin: Option<Address>,
+        configs: Vec<OperationConfig>,
+        validation_engine: Address,
+    ) {
+        let admin_addr = admin.unwrap_or_else(|| e.current_contract_address());
+        set_admin(e, &admin_addr);
+        for proposer in proposers.iter() {
+            grant_role_no_auth(e, &proposer, &PROPOSER_ROLE, &admin_addr);
+            grant_role_no_auth(e, &proposer, &CANCELLER_ROLE, &admin_addr);
+        }
+        for executor in executors.iter() {
+            grant_role_no_auth(e, &executor, &EXECUTOR_ROLE, &admin_addr);
+        }
+        for canceller in cancellers.iter() {
+            grant_role_no_auth(e, &canceller, &CANCELLER_ROLE, &admin_addr);
+        }
+        set_min_delay(e, min_delay);
+
+        if default_delay < min_delay {
+            panic_with_error!(e, TrustlinedTimelockError::InvalidDefaultDelay);
+        }
+        e.storage()
+            .instance()
+            .set(&DataKey::DefaultDelay, &default_delay);
+        DefaultDelayChanged {
+            old_delay: 0,
+            new_delay: default_delay,
+        }
+        .publish(e);
+        for config in configs.iter() {
+            set_config(
+                e,
+                &config.target,
+                &config.function,
+                config.delay,
+                config.trustline_required,
+            );
+        }
+        set_validation_engine(e, &validation_engine);
+        bump_instance(e);
+    }
+
+    pub fn validation_engine(e: &Env) -> Address {
+        read_validation_engine(e)
+    }
+
+    /// Delay of unconfigured operations and of operations on the timelock itself.
+    pub fn get_default_delay(e: &Env) -> u32 {
+        default_delay(e)
+    }
+
+    /// Configuration of `function` on `target`, or `None` when the defaults apply.
+    pub fn get_operation_config(
+        e: &Env,
+        target: Address,
+        function: Symbol,
+    ) -> Option<OperationRequirements> {
+        e.storage()
+            .instance()
+            .get(&DataKey::Config(target, function))
+    }
+
+    /// Minimum delay and Trustline requirement to schedule `function(args)` on `target`.
+    pub fn get_operation_requirements(
+        e: &Env,
+        target: Address,
+        function: Symbol,
+        args: Vec<Val>,
+    ) -> OperationRequirements {
+        requirements(e, &target, &function, &args)
+    }
+
+    /// Sets the delay and Trustline requirement of `function` on `target`. Only through the timelock;
+    /// operations on the timelock itself cannot be configured.
+    #[only_admin]
+    pub fn set_operation_config(
+        e: &Env,
+        target: Address,
+        function: Symbol,
+        delay: u32,
+        trustline_required: bool,
+    ) {
+        set_config(e, &target, &function, delay, trustline_required);
+        bump_instance(e);
+    }
+
+    /// Puts `function` on `target` back to the defaults (default delay, Trustline required). Only
+    /// through the timelock.
+    #[only_admin]
+    pub fn clear_operation_config(e: &Env, target: Address, function: Symbol) {
+        e.storage()
+            .instance()
+            .remove(&DataKey::Config(target.clone(), function.clone()));
+        OperationConfigCleared { target, function }.publish(e);
+        bump_instance(e);
+    }
+
+    /// Sets the delay of unconfigured operations and of operations on the timelock itself. Only
+    /// through the timelock; at least `get_min_delay`.
+    #[only_admin]
+    pub fn set_default_delay(e: &Env, new_delay: u32) {
+        if new_delay < get_min_delay(e) {
+            panic_with_error!(e, TrustlinedTimelockError::InvalidDefaultDelay);
+        }
+        DefaultDelayChanged {
+            old_delay: default_delay(e),
+            new_delay,
+        }
+        .publish(e);
+        e.storage()
+            .instance()
+            .set(&DataKey::DefaultDelay, &new_delay);
+        bump_instance(e);
+    }
+}
+
+#[contractimpl(contracttrait)]
+impl Timelock for TrustlinedTimelock {
+    /// Also requires `delay` to cover the operation's delay, and a Trustline proof for the proposer
+    /// unless the operation is configured without one.
+    #[allow(clippy::too_many_arguments)]
+    #[only_role(proposer, "proposer")]
+    fn schedule(
+        e: &Env,
+        target: Address,
+        function: Symbol,
+        args: Vec<Val>,
+        predecessor: BytesN<32>,
+        salt: BytesN<32>,
+        delay: u32,
+        proposer: Address,
+    ) -> BytesN<32> {
+        let required = requirements(e, &target, &function, &args);
+        if delay < required.delay {
+            panic_with_error!(e, TrustlinedTimelockError::DelayTooShort);
+        }
+        if required.trustline_required {
+            let env = e.clone();
+            require_trustline!(
+                env,
+                proposer,
+                0,
+                "schedule"(target, function, args, predecessor, salt, delay)
+            );
+        }
+        bump_instance(e);
+        let operation = Operation {
+            target,
+            function,
+            args,
+            predecessor,
+            salt,
+        };
+        schedule_operation(e, &operation, delay)
+    }
+
+    fn execute(
+        e: &Env,
+        target: Address,
+        function: Symbol,
+        args: Vec<Val>,
+        predecessor: BytesN<32>,
+        salt: BytesN<32>,
+        executor: Option<Address>,
+    ) -> Val {
+        if get_role_member_count(e, &EXECUTOR_ROLE) != 0 {
+            let executor = executor.expect("to be present");
+            ensure_role(e, &EXECUTOR_ROLE, &executor);
+            executor.require_auth();
+        }
+        bump_instance(e);
+        let operation = Operation {
+            target,
+            function,
+            args,
+            predecessor,
+            salt,
+        };
+        execute_operation(e, &operation)
+    }
+
+    #[only_role(canceller, "canceller")]
+    fn cancel(e: &Env, operation_id: BytesN<32>, canceller: Address) {
+        cancel_operation(e, &operation_id);
+    }
+
+    /// The floor cannot exceed the default delay.
+    #[only_admin]
+    fn update_delay(e: &Env, new_delay: u32, _operator: Address) {
+        if new_delay > default_delay(e) {
+            panic_with_error!(e, TrustlinedTimelockError::InvalidDefaultDelay);
+        }
+        set_min_delay(e, new_delay);
+    }
+}
+
+#[contractimpl(contracttrait)]
+impl AccessControl for TrustlinedTimelock {}
+
+fn default_delay(e: &Env) -> u32 {
+    e.storage().instance().get(&DataKey::DefaultDelay).unwrap()
+}
+
+fn set_config(e: &Env, target: &Address, function: &Symbol, delay: u32, trustline_required: bool) {
+    if *target == e.current_contract_address() {
+        panic_with_error!(e, TrustlinedTimelockError::SelfOperationNotConfigurable);
+    }
+    e.storage().instance().set(
+        &DataKey::Config(target.clone(), function.clone()),
+        &OperationRequirements {
+            delay,
+            trustline_required,
+        },
+    );
+    OperationConfigChanged {
+        target: target.clone(),
+        function: function.clone(),
+        delay,
+        trustline_required,
+    }
+    .publish(e);
+}
+
+fn delay_of(e: &Env, target: &Address, function: &Symbol) -> u32 {
+    e.storage()
+        .instance()
+        .get::<_, OperationRequirements>(&DataKey::Config(target.clone(), function.clone()))
+        .map(|c| c.delay)
+        .unwrap_or_else(|| default_delay(e))
+}
+
+fn requirements(
+    e: &Env,
+    target: &Address,
+    function: &Symbol,
+    args: &Vec<Val>,
+) -> OperationRequirements {
+    if *target == e.current_contract_address() {
+        let mut delay = default_delay(e);
+        // Reconfiguring an operation needs at least its current delay
+        if *function == Symbol::new(e, "set_operation_config")
+            || *function == Symbol::new(e, "clear_operation_config")
+        {
+            let (config_target, config_function) = config_args(e, args);
+            delay = delay.max(delay_of(e, &config_target, &config_function));
+        }
+        return OperationRequirements {
+            delay,
+            trustline_required: true,
+        };
+    }
+    match e
+        .storage()
+        .instance()
+        .get::<_, OperationRequirements>(&DataKey::Config(target.clone(), function.clone()))
+    {
+        None => OperationRequirements {
+            delay: default_delay(e),
+            trustline_required: true,
+        },
+        Some(config) => OperationRequirements {
+            delay: config.delay.max(get_min_delay(e)),
+            trustline_required: config.trustline_required,
+        },
+    }
+}
+
+fn config_args(e: &Env, args: &Vec<Val>) -> (Address, Symbol) {
+    let target = args.get(0).and_then(|v| Address::try_from_val(e, &v).ok());
+    let function = args.get(1).and_then(|v| Symbol::try_from_val(e, &v).ok());
+    match (target, function) {
+        (Some(target), Some(function)) => (target, function),
+        _ => panic_with_error!(e, TrustlinedTimelockError::InvalidConfigArgs),
+    }
+}
+
+fn bump_instance(e: &Env) {
+    let max = e.storage().max_ttl();
+    let week = 120_960u32;
+    e.storage()
+        .instance()
+        .extend_ttl(max.saturating_sub(week), max);
+}
+
+#[cfg(test)]
+mod test;
