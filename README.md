@@ -22,7 +22,7 @@ Add the SDK crate to your contract:
 ```toml
 [dependencies]
 trustline-sdk = "0.2"
-soroban-sdk = "27"
+soroban-sdk = "28"
 ```
 
 Or depend on a Git tag:

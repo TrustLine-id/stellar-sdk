@@ -13,7 +13,7 @@ authors = ["Trustline Digital Asset Ltd. <contact@trustline.id>"]
 repository = "https://github.com/TrustLine-id/stellar-sdk"
 
 [workspace.dependencies]
-soroban-sdk = "27"
+soroban-sdk = "28"
 trustline-sdk = { path = "crates/trustline-sdk" }
 
 [profile.release]

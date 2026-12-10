@@ -5,6 +5,21 @@ All notable changes to the **`trustline-sdk`** crate are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** requires **`soroban-sdk` 28.x** (Stellar Protocol 28, live on mainnet since
+  2026-09-16) instead of 27.x. Contracts using the crate must move to `soroban-sdk` 28 as well:
+  two `soroban-sdk` majors cannot be mixed in one contract. No API change in the crate itself.
+  This aligns with the OpenZeppelin Stellar contracts 0.8 (`stellar-access`, `stellar-governance`),
+  which require `soroban-sdk` 28.
+
+### Compatibility
+
+- **`soroban-sdk` 28.x** (Soroban WASM target `wasm32v1-none`; build with Stellar CLI 25.2.0 or
+  later, CI pins 27.1.0).
+
 ## [0.2.0] - 2026-09-29
 
 ### Added

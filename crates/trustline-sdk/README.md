@@ -2,14 +2,14 @@
 
 A Rust / Soroban SDK for protecting Stellar smart contracts from unauthorized access and malicious transactions by integrating Trustline's Oracle with on-chain data sources.
 
-**Compatible with `soroban-sdk` 27.x.**
+**Compatible with `soroban-sdk` 28.x.**
 
 ## 30-second example
 
 ```toml
 [dependencies]
 trustline-sdk = "0.2"
-soroban-sdk = "27"
+soroban-sdk = "28"
 ```
 
 ```rust
