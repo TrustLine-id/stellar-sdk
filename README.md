@@ -285,7 +285,8 @@ Each operation, identified by its target contract and function name, has a delay
 |---|---|---|
 | Not configured | `get_default_delay()` | required |
 | Configured (`set_operation_config`) | its own delay, at least `get_min_delay()` | as configured |
-| On the timelock itself (roles, delays, configuration) | at least `get_default_delay()`, and at least the current delay of the operation being reconfigured | always required, not configurable |
+| On the timelock itself (roles, delays, configuration) | at least `get_default_delay()`, and at least the current delay of the operation being reconfigured (of the escape delay, for `set_escape_delay`) | required, not configurable |
+| Any operation scheduled with at least `get_escape_delay()` | as above | **not required** (escape hatch, see below) |
 | `cancel` (cancellers), `execute` (executors, or anyone if there are none) | — | never |
 
 Initial configurations are passed to the constructor. After that, they change only through the timelock.
@@ -295,13 +296,28 @@ Recommended configuration for a Validation Engine whose admin is the timelock. T
 | Engine operation | Delay | Trustline |
 |---|---|---|
 | `upgrade`, `set_validation_configuration`, `update_validation_registry`, `set_auditor`, `begin_admin_transfer`, `change_admin_transfer_delay` | long (default) | yes |
-| `grant_pauser`, `revoke_pauser` | default | yes |
+| `grant_pauser`, `rollback_admin_transfer_delay` | default | yes |
+| `revoke_pauser` | default | **no**: it must be possible while the engine is paused (see [Incident response](#incident-response)) |
 | `accept_admin_transfer` | default | **no**: it only completes a transfer the current admin started |
 | `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
 
-Constructor: `(min_delay, default_delay, proposers, executors, cancellers, admin, configs, validation_engine)`. Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay. Pass `admin = None` so that the timelock administers itself.
+Constructor: `(min_delay, default_delay, escape_delay, proposers, executors, cancellers, admin, configs, validation_engine)`, delays in ledgers (about 5 seconds each: 48 hours ≈ 34,560 ledgers, 7 days ≈ 120,960 ledgers); `min_delay ≤ default_delay ≤ escape_delay`. Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay. Pass `admin = None` so that the timelock administers itself.
 
 Soroban does not let a contract call itself. An operation on the timelock itself is therefore scheduled as usual, and once ready it is executed by calling the admin function directly (`set_operation_config`, `grant_role`, …) with the timelock's authorization, as in OpenZeppelin's `timelock-controller` example. The timelock's `__check_auth` accepts the call only if the matching operation is ready, and marks it as done.
+
+#### Escape hatch
+
+The timelock relies on a Validation Engine, often the very one it administers. If that engine cannot validate proofs (it stays paused, its registry no longer trusts the oracle, a proposer can no longer authenticate), operations that need a proof could not be scheduled, including the ones that would repair it. A proposer can therefore schedule **any** operation without a proof with a delay of at least `get_escape_delay()` (recommended: 7 days, about 120,960 ledgers). Cancellers can veto it like any other operation, and a delay configured above the escape delay still applies. Changing the escape delay (`set_escape_delay`) needs at least the current escape delay; the default delay cannot exceed it.
+
+#### Registering the timelock with Trustline
+
+The timelock is a protected contract like any other: its `schedule` asks Trustline for a proof for the proposer. Register it on [onboarding.trustline.id](https://onboarding.trustline.id), which does this for you if you wish: its contract id on your network, the Validation Engine it was deployed with (`validation_engine()`), and a policy for the function `schedule` (value 0), e.g. "the proposer is a known member of the team". The proof covers the whole call, so the policy sees the target, the function and its arguments. Until it is registered, Trustline refuses every proof for it: only operations configured without a proof, and the escape hatch, can be scheduled.
+
+#### Incident response
+
+- **A pauser keeps the engine paused.** `pause` is immediate and a compromised pauser can pause again after every `unpause`. While the engine is paused it rejects every proof, which is why `revoke_pauser` and `unpause` are configured without one: schedule `revoke_pauser(<pauser>)`, then `unpause` with the `revoke_pauser` operation as `predecessor`, so that the engine resumes only once the pauser is gone. `grant_pauser` waits until the engine runs again.
+- **The registry changes.** Every engine of the network reads `is_oracle` from the Trustline registry: a new oracle is public on the registry's timelock for its whole delay (at least 48 hours) before it can publish. Watch the registry's and its timelock's events; if a change is not acceptable, pause your engine (your pausers act at once), then move it to another registry (`update_validation_registry`, through the escape hatch if the engine can no longer validate proofs).
+- **The engine cannot validate proofs** (lost oracle, proposer locked out): use the escape hatch.
 
 ## Build
 

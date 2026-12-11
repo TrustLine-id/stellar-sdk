@@ -20,13 +20,18 @@
 //! - `set_operation_config` sets a delay (at least the floor) and whether a Trustline proof is required
 //!   for one function of one target, e.g. a short delay and no proof for `unpause` on a Validation
 //!   Engine.
+//! - `get_escape_delay` (at least the default delay, e.g. 7 days): an operation scheduled with at least
+//!   this delay needs no Trustline proof. The timelock relies on a Validation Engine it may administer
+//!   itself: if that engine stays paused or cannot validate proofs, proposers can still repair it, or
+//!   change anything else, on this longer delay, which cancellers can veto as usual.
 //!
 //! # Safety rules
 //!
-//! - Operations on the timelock itself (roles, delays, configuration) always need a Trustline proof and
-//!   at least the default delay; they cannot be configured.
+//! - Operations on the timelock itself (roles, delays, configuration) need a Trustline proof (below the
+//!   escape delay) and at least the default delay; they cannot be configured.
 //! - Changing the configuration of an operation needs at least its current delay, so a delay can never
-//!   be shortened faster than it runs.
+//!   be shortened faster than it runs; changing the escape delay needs at least the escape delay.
+//! - A delay chosen for an operation always applies, even above the escape delay.
 //! - `cancel` and `execute` never need a Trustline proof.
 //! - Deploy it with `admin = None`, so that the timelock administers itself.
 //!
@@ -74,6 +79,8 @@ pub enum TrustlinedTimelockError {
     /// A scheduled `set_operation_config` / `clear_operation_config` does not start with a target and
     /// a function name.
     InvalidConfigArgs = 5004,
+    /// The escape delay is below the default delay, or the default delay above the escape delay.
+    InvalidEscapeDelay = 5005,
 }
 
 /// Delay and Trustline requirement of one operation (target + function name), as passed to the
@@ -87,7 +94,8 @@ pub struct OperationConfig {
     pub trustline_required: bool,
 }
 
-/// What it takes to schedule an operation.
+/// What it takes to schedule an operation with a delay shorter than the escape delay (see
+/// `get_escape_delay`).
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationRequirements {
@@ -109,6 +117,7 @@ pub struct OperationMeta {
 #[derive(Clone)]
 enum DataKey {
     DefaultDelay,
+    EscapeDelay,
     /// Per-operation configuration, in instance storage (a handful of entries, kept alive with the
     /// contract).
     Config(Address, Symbol),
@@ -130,6 +139,12 @@ pub struct OperationConfigCleared {
 
 #[contractevent(topics = ["tl_lock", "def_delay"], data_format = "vec")]
 pub struct DefaultDelayChanged {
+    pub old_delay: u32,
+    pub new_delay: u32,
+}
+
+#[contractevent(topics = ["tl_lock", "esc_delay"], data_format = "vec")]
+pub struct EscapeDelayChanged {
     pub old_delay: u32,
     pub new_delay: u32,
 }
@@ -199,6 +214,8 @@ impl TrustlinedTimelock {
     /// * `min_delay` - Floor for every operation, in ledgers.
     /// * `default_delay` - Delay of unconfigured operations and of operations on the timelock itself;
     ///   at least `min_delay`.
+    /// * `escape_delay` - From this delay on, scheduling needs no Trustline proof; at least
+    ///   `default_delay` (e.g. 7 days, about 120,960 ledgers).
     /// * `proposers` - Accounts allowed to schedule (and cancel); they must be able to authenticate
     ///   with Trustline.
     /// * `executors` - Accounts allowed to execute ready operations (none: anyone can).
@@ -212,6 +229,7 @@ impl TrustlinedTimelock {
         e: &Env,
         min_delay: u32,
         default_delay: u32,
+        escape_delay: u32,
         proposers: Vec<Address>,
         executors: Vec<Address>,
         cancellers: Vec<Address>,
@@ -244,6 +262,17 @@ impl TrustlinedTimelock {
             new_delay: default_delay,
         }
         .publish(e);
+        if escape_delay < default_delay {
+            panic_with_error!(e, TrustlinedTimelockError::InvalidEscapeDelay);
+        }
+        e.storage()
+            .instance()
+            .set(&DataKey::EscapeDelay, &escape_delay);
+        EscapeDelayChanged {
+            old_delay: 0,
+            new_delay: escape_delay,
+        }
+        .publish(e);
         for config in configs.iter() {
             set_config(
                 e,
@@ -266,6 +295,11 @@ impl TrustlinedTimelock {
         default_delay(e)
     }
 
+    /// Delay from which an operation can be scheduled without a Trustline proof.
+    pub fn get_escape_delay(e: &Env) -> u32 {
+        escape_delay(e)
+    }
+
     /// Configuration of `function` on `target`, or `None` when the defaults apply.
     pub fn get_operation_config(
         e: &Env,
@@ -277,7 +311,8 @@ impl TrustlinedTimelock {
             .get(&DataKey::Config(target, function))
     }
 
-    /// Minimum delay and Trustline requirement to schedule `function(args)` on `target`.
+    /// Minimum delay and Trustline requirement to schedule `function(args)` on `target`, below the
+    /// escape delay. With at least `max(delay, get_escape_delay())`, no Trustline proof is needed.
     pub fn get_operation_requirements(
         e: &Env,
         target: Address,
@@ -313,11 +348,14 @@ impl TrustlinedTimelock {
     }
 
     /// Sets the delay of unconfigured operations and of operations on the timelock itself. Only
-    /// through the timelock; at least `get_min_delay`.
+    /// through the timelock; at least `get_min_delay`, at most `get_escape_delay`.
     #[only_admin]
     pub fn set_default_delay(e: &Env, new_delay: u32) {
         if new_delay < get_min_delay(e) {
             panic_with_error!(e, TrustlinedTimelockError::InvalidDefaultDelay);
+        }
+        if new_delay > escape_delay(e) {
+            panic_with_error!(e, TrustlinedTimelockError::InvalidEscapeDelay);
         }
         DefaultDelayChanged {
             old_delay: default_delay(e),
@@ -329,12 +367,30 @@ impl TrustlinedTimelock {
             .set(&DataKey::DefaultDelay, &new_delay);
         bump_instance(e);
     }
+
+    /// Sets the delay from which scheduling needs no Trustline proof. Only through the timelock, with
+    /// at least the current escape delay; at least `get_default_delay`.
+    #[only_admin]
+    pub fn set_escape_delay(e: &Env, new_delay: u32) {
+        if new_delay < default_delay(e) {
+            panic_with_error!(e, TrustlinedTimelockError::InvalidEscapeDelay);
+        }
+        EscapeDelayChanged {
+            old_delay: escape_delay(e),
+            new_delay,
+        }
+        .publish(e);
+        e.storage()
+            .instance()
+            .set(&DataKey::EscapeDelay, &new_delay);
+        bump_instance(e);
+    }
 }
 
 #[contractimpl(contracttrait)]
 impl Timelock for TrustlinedTimelock {
     /// Also requires `delay` to cover the operation's delay, and a Trustline proof for the proposer
-    /// unless the operation is configured without one.
+    /// unless the operation is configured without one or `delay` reaches the escape delay.
     #[allow(clippy::too_many_arguments)]
     #[only_role(proposer, "proposer")]
     fn schedule(
@@ -351,7 +407,7 @@ impl Timelock for TrustlinedTimelock {
         if delay < required.delay {
             panic_with_error!(e, TrustlinedTimelockError::DelayTooShort);
         }
-        if required.trustline_required {
+        if required.trustline_required && delay < escape_delay(e) {
             let env = e.clone();
             require_trustline!(
                 env,
@@ -418,6 +474,10 @@ fn default_delay(e: &Env) -> u32 {
     e.storage().instance().get(&DataKey::DefaultDelay).unwrap()
 }
 
+fn escape_delay(e: &Env) -> u32 {
+    e.storage().instance().get(&DataKey::EscapeDelay).unwrap()
+}
+
 fn set_config(e: &Env, target: &Address, function: &Symbol, delay: u32, trustline_required: bool) {
     if *target == e.current_contract_address() {
         panic_with_error!(e, TrustlinedTimelockError::SelfOperationNotConfigurable);
@@ -454,6 +514,10 @@ fn requirements(
 ) -> OperationRequirements {
     if *target == e.current_contract_address() {
         let mut delay = default_delay(e);
+        // Changing the escape delay needs at least the escape delay
+        if *function == Symbol::new(e, "set_escape_delay") {
+            delay = delay.max(escape_delay(e));
+        }
         // Reconfiguring an operation needs at least its current delay
         if *function == Symbol::new(e, "set_operation_config")
             || *function == Symbol::new(e, "clear_operation_config")

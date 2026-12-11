@@ -665,6 +665,18 @@
                       "key": {
                         "vec": [
                           {
+                            "symbol": "EscapeDelay"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u32": 1000
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
                             "symbol": "MinDelay"
                           }
                         ]

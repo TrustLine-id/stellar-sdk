@@ -1,13 +1,10 @@
 {
   "generators": {
-    "address": 6,
+    "address": 7,
     "nonce": 0,
     "mux_id": 0
   },
   "auth": [
-    [],
-    [],
-    [],
     [],
     [],
     [],
@@ -25,12 +22,18 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
                 },
                 {
-                  "symbol": "set_default_delay"
+                  "symbol": "grant_role"
                 },
                 {
                   "vec": [
                     {
-                      "u32": 50
+                      "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM"
+                    },
+                    {
+                      "symbol": "proposer"
+                    },
+                    {
+                      "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
                     }
                   ]
                 },
@@ -41,7 +44,7 @@
                   "bytes": "0000000000000000000000000000000000000000000000000000000000000000"
                 },
                 {
-                  "u32": 100
+                  "u32": 1000
                 },
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
@@ -52,7 +55,10 @@
           "sub_invocations": []
         }
       ]
-    ]
+    ],
+    [],
+    [],
+    []
   ],
   "ledger": {
     "protocol_version": 28,
@@ -73,7 +79,7 @@
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
               "key": {
                 "ledger_key_nonce": {
-                  "nonce": "5541220902715666415"
+                  "nonce": "801925984706572462"
                 }
               },
               "durability": "temporary",
@@ -287,13 +293,13 @@
                     "symbol": "OperationLedger"
                   },
                   {
-                    "bytes": "cc79a6de36f2c4dbdc95e09045bc62904b200cdacc30d5647b6a186a2098f9df"
+                    "bytes": "eb34e688f892515e9f0026deddb8e82c859ca186c690772d72305de113c33e01"
                   }
                 ]
               },
               "durability": "persistent",
               "val": {
-                "u32": 100
+                "u32": 1000
               }
             }
           },
@@ -609,6 +615,18 @@
                       "key": {
                         "vec": [
                           {
+                            "symbol": "EscapeDelay"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u32": 1000
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
                             "symbol": "MinDelay"
                           }
                         ]
@@ -718,77 +736,5 @@
       }
     ]
   },
-  "events": [
-    {
-      "event": {
-        "ext": "v0",
-        "contract_id": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM",
-        "type": "contract",
-        "body": {
-          "v0": {
-            "topics": [
-              {
-                "symbol": "operation_scheduled"
-              },
-              {
-                "bytes": "cc79a6de36f2c4dbdc95e09045bc62904b200cdacc30d5647b6a186a2098f9df"
-              },
-              {
-                "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
-              }
-            ],
-            "data": {
-              "map": [
-                {
-                  "key": {
-                    "symbol": "args"
-                  },
-                  "val": {
-                    "vec": [
-                      {
-                        "u32": 50
-                      }
-                    ]
-                  }
-                },
-                {
-                  "key": {
-                    "symbol": "delay"
-                  },
-                  "val": {
-                    "u32": 100
-                  }
-                },
-                {
-                  "key": {
-                    "symbol": "function"
-                  },
-                  "val": {
-                    "symbol": "set_default_delay"
-                  }
-                },
-                {
-                  "key": {
-                    "symbol": "predecessor"
-                  },
-                  "val": {
-                    "bytes": "0000000000000000000000000000000000000000000000000000000000000000"
-                  }
-                },
-                {
-                  "key": {
-                    "symbol": "salt"
-                  },
-                  "val": {
-                    "bytes": "0000000000000000000000000000000000000000000000000000000000000000"
-                  }
-                }
-              ]
-            }
-          }
-        }
-      },
-      "failed_call": false
-    }
-  ]
+  "events": []
 }

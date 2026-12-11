@@ -17,6 +17,7 @@ use crate::{
 const MIN: u32 = 10;
 const DEFAULT: u32 = 100;
 const SHORT: u32 = 20;
+const ESCAPE: u32 = 1_000;
 
 #[contracttype]
 enum TargetKey {
@@ -96,6 +97,7 @@ fn setup(configs: impl Fn(&Env, &Address) -> Vec<OperationConfig>) -> Setup {
         (
             MIN,
             DEFAULT,
+            ESCAPE,
             vec![&e, proposer.clone()],
             vec![&e, executor.clone()],
             vec![&e, canceller.clone()],
@@ -230,7 +232,7 @@ fn configured_delay_never_goes_below_the_floor() {
 }
 
 #[test]
-fn operations_on_the_timelock_always_need_a_proof_and_the_default_delay() {
+fn operations_on_the_timelock_need_a_proof_and_the_default_delay() {
     let s = setup(no_configs);
     let e = &s.e;
     let (t, f, args) = (
@@ -277,6 +279,7 @@ fn the_timelock_cannot_be_configured_for_itself() {
         (
             MIN,
             DEFAULT,
+            ESCAPE,
             Vec::<Address>::new(&e),
             Vec::<Address>::new(&e),
             Vec::<Address>::new(&e),
@@ -407,6 +410,7 @@ fn admin_functions_cannot_be_called_outside_the_timelock() {
         .try_clear_operation_config(&s.target.address, &sym(e, "unpause"))
         .is_err());
     assert!(s.timelock.try_update_delay(&0, &s.proposer).is_err());
+    assert!(s.timelock.try_set_escape_delay(&ESCAPE).is_err());
 }
 
 #[test]
@@ -465,6 +469,7 @@ fn default_delay_and_floor_stay_ordered() {
             (
                 DEFAULT,
                 MIN,
+                ESCAPE,
                 Vec::<Address>::new(&e),
                 Vec::<Address>::new(&e),
                 Vec::<Address>::new(&e),
@@ -475,4 +480,163 @@ fn default_delay_and_floor_stay_ordered() {
         )
     }));
     assert!(result.is_err());
+}
+
+fn deploy_with_delays(e: &Env, default: u32, escape: u32) -> bool {
+    let engine = e.register(MockValidationEngine, (true,));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        e.register(
+            TrustlinedTimelock,
+            (
+                MIN,
+                default,
+                escape,
+                Vec::<Address>::new(e),
+                Vec::<Address>::new(e),
+                Vec::<Address>::new(e),
+                None::<Address>,
+                Vec::<OperationConfig>::new(e),
+                engine.clone(),
+            ),
+        )
+    }))
+    .is_ok()
+}
+
+#[test]
+fn escape_delay_stays_at_least_the_default_delay() {
+    let e = Env::default();
+    assert!(!deploy_with_delays(&e, DEFAULT, DEFAULT - 1));
+    assert!(deploy_with_delays(&e, DEFAULT, DEFAULT));
+
+    let s = setup(no_configs);
+    assert_eq!(s.timelock.get_escape_delay(), ESCAPE);
+    assert_eq!(
+        s.timelock.try_set_default_delay(&(ESCAPE + 1)),
+        Err(Ok(contract_error(TrustlinedTimelockError::InvalidEscapeDelay)))
+    );
+    assert_eq!(
+        s.timelock.try_set_escape_delay(&(DEFAULT - 1)),
+        Err(Ok(contract_error(TrustlinedTimelockError::InvalidEscapeDelay)))
+    );
+    s.timelock.set_escape_delay(&DEFAULT);
+    assert_eq!(s.timelock.get_escape_delay(), DEFAULT);
+}
+
+#[test]
+fn the_escape_delay_schedules_without_a_proof() {
+    let s = setup(no_configs);
+    let e = &s.e;
+    let (t, f, args) = (
+        s.target.address.clone(),
+        sym(e, "set_value"),
+        vec![e, 9u32.into_val(e)],
+    );
+
+    // The engine rejects every proof (e.g. paused, or its registry gone)
+    s.engine.set_should_pass(&false);
+    assert!(s
+        .timelock
+        .try_schedule(&t, &f, &args, &zero(e), &zero(e), &(ESCAPE - 1), &s.proposer)
+        .is_err());
+    s.timelock
+        .schedule(&t, &f, &args, &zero(e), &zero(e), &ESCAPE, &s.proposer);
+    advance(e, ESCAPE);
+    s.timelock
+        .execute(&t, &f, &args, &zero(e), &zero(e), &Some(s.executor.clone()));
+    assert_eq!(s.target.value(), 9);
+
+    // Only proposers use it
+    let stranger = Address::generate(e);
+    assert!(s
+        .timelock
+        .try_schedule(&t, &f, &args, &zero(e), &BytesN::random(e), &ESCAPE, &stranger)
+        .is_err());
+}
+
+#[test]
+fn a_canceller_vetoes_an_escape_operation() {
+    let s = setup(no_configs);
+    let e = &s.e;
+    let (t, f, args) = (
+        s.target.address.clone(),
+        sym(e, "set_value"),
+        vec![e, 9u32.into_val(e)],
+    );
+    s.engine.set_should_pass(&false);
+    let id = s
+        .timelock
+        .schedule(&t, &f, &args, &zero(e), &zero(e), &ESCAPE, &s.proposer);
+    s.timelock.cancel(&id, &s.canceller);
+    advance(e, ESCAPE);
+    assert!(s
+        .timelock
+        .try_execute(&t, &f, &args, &zero(e), &zero(e), &Some(s.executor.clone()))
+        .is_err());
+    assert_eq!(s.target.value(), 0);
+}
+
+#[test]
+fn a_configured_delay_above_the_escape_delay_still_applies() {
+    let s = setup(|e, t| {
+        vec![
+            e,
+            OperationConfig {
+                target: t.clone(),
+                function: sym(e, "set_value"),
+                delay: 2 * ESCAPE,
+                trustline_required: true,
+            },
+        ]
+    });
+    let e = &s.e;
+    let (t, f, args) = (
+        s.target.address.clone(),
+        sym(e, "set_value"),
+        vec![e, 9u32.into_val(e)],
+    );
+    s.engine.set_should_pass(&false);
+    assert_eq!(
+        s.timelock
+            .try_schedule(&t, &f, &args, &zero(e), &zero(e), &ESCAPE, &s.proposer),
+        Err(Ok(contract_error(TrustlinedTimelockError::DelayTooShort)))
+    );
+    s.timelock
+        .schedule(&t, &f, &args, &zero(e), &zero(e), &(2 * ESCAPE), &s.proposer);
+}
+
+#[test]
+fn the_timelock_itself_can_be_changed_on_the_escape_delay() {
+    let s = setup(no_configs);
+    let e = &s.e;
+    let self_ = s.timelock.address.clone();
+    s.engine.set_should_pass(&false);
+
+    // E.g. replacing a proposer who lost access to Trustline
+    let grant = sym(e, "grant_role");
+    let args = vec![
+        e,
+        Address::generate(e).into_val(e),
+        sym(e, "proposer").into_val(e),
+        self_.into_val(e),
+    ];
+    s.timelock
+        .schedule(&self_, &grant, &args, &zero(e), &zero(e), &ESCAPE, &s.proposer);
+
+    // Shortening the escape delay needs at least the escape delay
+    let f = sym(e, "set_escape_delay");
+    let shorter = vec![e, DEFAULT.into_val(e)];
+    assert_eq!(
+        s.timelock.get_operation_requirements(&self_, &f, &shorter),
+        OperationRequirements {
+            delay: ESCAPE,
+            trustline_required: true
+        }
+    );
+    s.engine.set_should_pass(&true);
+    assert_eq!(
+        s.timelock
+            .try_schedule(&self_, &f, &shorter, &zero(e), &zero(e), &DEFAULT, &s.proposer),
+        Err(Ok(contract_error(TrustlinedTimelockError::DelayTooShort)))
+    );
 }
