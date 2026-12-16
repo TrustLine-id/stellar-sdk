@@ -11,11 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Example contract `trustlined-timelock` (not published): OpenZeppelin's timelock controller
   (`stellar-governance` 0.8) whose `schedule` requires a Trustline proof for the proposer, with a
-  delay and a Trustline requirement per operation (target + function name). Operations on the
-  timelock itself need a proof and the default delay; reconfiguring an operation needs its
-  current delay; `cancel` and `execute` never need a proof. An escape delay (`escape_delay`,
-  e.g. 7 days) lets proposers schedule any operation without a proof, so that the timelock can
-  still repair the Validation Engine it relies on. Besides the proposers, `cancellers` passed to
+  delay and a Trustline requirement per operation (target + function name). It acts only where it
+  was set up to: only configured operations, and operations on the timelock itself, can be
+  scheduled (`#5008` otherwise, even on the escape delay). Operations on the timelock itself need a
+  proof and the default delay, allowing an operation included; reconfiguring or removing an
+  operation needs its current delay; `cancel` and `execute` never need a proof. An escape delay
+  (`escape_delay`, e.g. 7 days) lets proposers schedule any allowed operation without a proof, so
+  that the timelock can still repair the Validation Engine it relies on. Besides the proposers, `cancellers` passed to
   the constructor can veto any operation. `execute_now` runs an operation configured with a zero
   delay right away, in one call, when the floor is zero too, so that the timelock can also stand in
   front of roles that act at once, as a firewall does (`#5007` for operations that must be

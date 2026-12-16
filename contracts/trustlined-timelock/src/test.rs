@@ -135,9 +135,28 @@ fn no_configs(e: &Env, _target: &Address) -> Vec<OperationConfig> {
     Vec::new(e)
 }
 
+/// `set_value` is allowed with the default delay and a proof.
+fn set_value_config(e: &Env, target: &Address) -> Vec<OperationConfig> {
+    vec![
+        e,
+        OperationConfig {
+            target: target.clone(),
+            function: sym(e, "set_value"),
+            delay: DEFAULT,
+            trustline_required: true,
+        },
+    ]
+}
+
 fn unpause_config(e: &Env, target: &Address) -> Vec<OperationConfig> {
     vec![
         e,
+        OperationConfig {
+            target: target.clone(),
+            function: sym(e, "set_value"),
+            delay: DEFAULT,
+            trustline_required: true,
+        },
         OperationConfig {
             target: target.clone(),
             function: sym(e, "unpause"),
@@ -152,8 +171,124 @@ fn advance(e: &Env, ledgers: u32) {
 }
 
 #[test]
-fn unconfigured_operation_needs_a_proof_and_the_default_delay() {
+fn an_operation_that_is_not_configured_is_refused_even_on_the_escape_delay() {
+    let s = setup(unpause_config);
+    let e = &s.e;
+    let (t, f) = (s.target.address.clone(), sym(e, "pause"));
+
+    assert_eq!(
+        s.timelock
+            .try_get_operation_requirements(&t, &f, &Vec::new(e))
+            .err(),
+        Some(Ok(contract_error(
+            TrustlinedTimelockError::OperationNotConfigured
+        )))
+    );
+    for delay in [DEFAULT, ESCAPE] {
+        assert_eq!(
+            s.timelock
+                .try_schedule(
+                    &t,
+                    &f,
+                    &Vec::new(e),
+                    &zero(e),
+                    &zero(e),
+                    &delay,
+                    &s.proposer
+                )
+                .err(),
+            Some(Ok(contract_error(
+                TrustlinedTimelockError::OperationNotConfigured
+            )))
+        );
+    }
+}
+
+#[test]
+fn an_operation_is_allowed_and_taken_off_through_the_timelock_on_the_default_delay() {
     let s = setup(no_configs);
+    let e = &s.e;
+    let self_ = s.timelock.address.clone();
+    let (t, f, args) = (
+        s.target.address.clone(),
+        sym(e, "set_value"),
+        vec![e, 5u32.into_val(e)],
+    );
+    let not_configured = Some(Ok(contract_error(
+        TrustlinedTimelockError::OperationNotConfigured,
+    )));
+    assert_eq!(
+        s.timelock
+            .try_schedule(&t, &f, &args, &zero(e), &zero(e), &ESCAPE, &s.proposer)
+            .err(),
+        not_configured
+    );
+
+    let (allow, allow_args) = (
+        sym(e, "set_operation_config"),
+        vec![
+            e,
+            t.into_val(e),
+            f.into_val(e),
+            SHORT.into_val(e),
+            true.into_val(e),
+        ],
+    );
+    assert_eq!(
+        s.timelock
+            .get_operation_requirements(&self_, &allow, &allow_args),
+        OperationRequirements {
+            delay: DEFAULT,
+            trustline_required: true
+        }
+    );
+    s.timelock.schedule(
+        &self_,
+        &allow,
+        &allow_args,
+        &zero(e),
+        &zero(e),
+        &DEFAULT,
+        &s.proposer,
+    );
+    advance(e, DEFAULT);
+    // Executed with the timelock's authorization (see `__check_auth`); all auths are mocked here
+    s.timelock.set_operation_config(&t, &f, &SHORT, &true);
+    s.timelock
+        .schedule(&t, &f, &args, &zero(e), &zero(e), &SHORT, &s.proposer);
+
+    // Taking it off needs its current delay (at least the default delay, as any operation on the
+    // timelock)
+    let (disallow, disallow_args) = (
+        sym(e, "clear_operation_config"),
+        vec![e, t.into_val(e), f.into_val(e)],
+    );
+    assert_eq!(
+        s.timelock
+            .get_operation_requirements(&self_, &disallow, &disallow_args)
+            .delay,
+        DEFAULT
+    );
+    s.timelock.clear_operation_config(&t, &f);
+    assert_eq!(
+        s.timelock
+            .try_schedule(
+                &t,
+                &f,
+                &args,
+                &zero(e),
+                &BytesN::random(e),
+                &ESCAPE,
+                &s.proposer
+            )
+            .err(),
+        not_configured
+    );
+}
+
+#[test]
+fn a_configured_operation_needs_a_proof_and_its_delay() {
+    let s = setup(set_value_config);
     let e = &s.e;
     let (t, f, args) = (
         s.target.address.clone(),
@@ -247,7 +382,7 @@ fn configured_delay_never_goes_below_the_floor() {
 
 #[test]
 fn operations_on_the_timelock_need_a_proof_and_the_default_delay() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     let (t, f, args) = (
         s.timelock.address.clone(),
@@ -362,7 +497,7 @@ fn reconfiguring_an_operation_needs_its_current_delay() {
 
 #[test]
 fn self_administration_runs_once_the_operation_is_ready() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     let self_ = s.timelock.address.clone();
     let f = sym(e, "set_default_delay");
@@ -410,7 +545,7 @@ fn self_administration_runs_once_the_operation_is_ready() {
 
 #[test]
 fn admin_functions_cannot_be_called_outside_the_timelock() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     e.set_auths(&[]);
     assert!(s.timelock.try_set_default_delay(&50).is_err());
@@ -428,7 +563,7 @@ fn admin_functions_cannot_be_called_outside_the_timelock() {
 
 #[test]
 fn proposers_cancel_without_trustline_and_strangers_cannot_schedule() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     let (t, f, args) = (
         s.target.address.clone(),
@@ -452,7 +587,7 @@ fn proposers_cancel_without_trustline_and_strangers_cannot_schedule() {
 
 #[test]
 fn a_canceller_vetoes_but_cannot_schedule() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     let (t, f, args) = (
         s.target.address.clone(),
@@ -520,7 +655,7 @@ fn escape_delay_stays_at_least_the_default_delay() {
     assert!(!deploy_with_delays(&e, DEFAULT, DEFAULT - 1));
     assert!(deploy_with_delays(&e, DEFAULT, DEFAULT));
 
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     assert_eq!(s.timelock.get_escape_delay(), ESCAPE);
     assert_eq!(
         s.timelock.try_set_default_delay(&(ESCAPE + 1)),
@@ -540,7 +675,7 @@ fn escape_delay_stays_at_least_the_default_delay() {
 
 #[test]
 fn the_escape_delay_schedules_without_a_proof() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     let (t, f, args) = (
         s.target.address.clone(),
@@ -587,7 +722,7 @@ fn the_escape_delay_schedules_without_a_proof() {
 
 #[test]
 fn a_canceller_vetoes_an_escape_operation() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     let (t, f, args) = (
         s.target.address.clone(),
@@ -645,7 +780,7 @@ fn a_configured_delay_above_the_escape_delay_still_applies() {
 
 #[test]
 fn the_timelock_itself_can_be_changed_on_the_escape_delay() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     let self_ = s.timelock.address.clone();
     s.engine.set_should_pass(&false);
@@ -695,7 +830,7 @@ fn the_timelock_itself_can_be_changed_on_the_escape_delay() {
 
 #[test]
 fn the_settings_need_the_timelocks_own_authorization() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     let self_ = s.timelock.address.clone();
     let t = s.target.address.clone();
@@ -767,7 +902,7 @@ fn the_settings_need_the_timelocks_own_authorization() {
 
 #[test]
 fn the_admin_stays_the_timelock() {
-    let s = setup(no_configs);
+    let s = setup(set_value_config);
     let e = &s.e;
     let self_ = s.timelock.address.clone();
     let outsider = Address::generate(e);
@@ -882,8 +1017,18 @@ fn not_immediate<T>(result: Result<T, Result<Error, soroban_sdk::InvokeError>>) 
 
 #[test]
 fn execute_now_refuses_operations_that_must_be_scheduled() {
-    // Even when unconfigured operations need no delay
-    let s = setup_with(0, 0, true, unpause_config);
+    // Even when operations on the timelock itself need no delay
+    let s = setup_with(0, 0, true, |e, t| {
+        vec![
+            e,
+            OperationConfig {
+                target: t.clone(),
+                function: sym(e, "unpause"),
+                delay: SHORT,
+                trustline_required: false,
+            },
+        ]
+    });
     let e = &s.e;
     let t = s.target.address.clone();
 
@@ -894,13 +1039,20 @@ fn execute_now_refuses_operations_that_must_be_scheduled() {
         &Vec::new(e),
         &s.proposer
     )));
-    // Unconfigured
-    assert!(not_immediate(s.timelock.try_execute_now(
-        &t,
-        &sym(e, "set_value"),
-        &vec![e, 1u32.into_val(e)],
-        &s.proposer
-    )));
+    // Not configured
+    assert_eq!(
+        s.timelock
+            .try_execute_now(
+                &t,
+                &sym(e, "set_value"),
+                &vec![e, 1u32.into_val(e)],
+                &s.proposer
+            )
+            .err(),
+        Some(Ok(contract_error(
+            TrustlinedTimelockError::OperationNotConfigured
+        )))
+    );
     // The timelock itself
     assert!(not_immediate(s.timelock.try_execute_now(
         &s.timelock.address,

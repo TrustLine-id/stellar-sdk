@@ -4,7 +4,8 @@
 //!
 //! OpenZeppelin's `TimelockController` for Soroban (the `timelock` module of `stellar-governance`, built
 //! on its `examples/timelock-controller`, MIT) whose proposals need a Trustline proof, with a delay and a
-//! Trustline requirement configured per operation (target contract + function name).
+//! Trustline requirement configured per operation (target contract + function name). Only configured
+//! operations, and operations on the timelock itself, can be scheduled.
 //!
 //! Meant to hold the admin of Trustline-protected contracts (and of their Validation Engine), so that
 //! their admin functions no longer run `require_trustline!` themselves: Trustline checks the proposer
@@ -15,15 +16,17 @@
 //! # Delays (in ledgers)
 //!
 //! - `get_min_delay` (OpenZeppelin) is the floor: no operation can be scheduled with a shorter delay.
-//! - `get_default_delay` applies to every operation without a configuration, and to every operation on
-//!   the timelock itself.
-//! - `set_operation_config` sets a delay (at least the floor) and whether a Trustline proof is required
-//!   for one function of one target, e.g. a short delay and no proof for `unpause` on a Validation
-//!   Engine.
+//! - `get_default_delay` applies to every operation on the timelock itself, including allowing an
+//!   operation.
+//! - `set_operation_config` allows one function of one target, with a delay (at least the floor) and
+//!   whether a Trustline proof is required, e.g. a short delay and no proof for `unpause` on a
+//!   Validation Engine. Any other operation is refused, even on the escape delay: the timelock acts
+//!   only where it was set up to.
 //! - `get_escape_delay` (at least the default delay, e.g. 7 days): an operation scheduled with at least
 //!   this delay needs no Trustline proof. The timelock relies on a Validation Engine it may administer
 //!   itself: if that engine stays paused or cannot validate proofs, proposers can still repair it, or
-//!   change anything else, on this longer delay, which cancellers can veto as usual.
+//!   change anything else the timelock allows (including what it allows), on this longer delay, which
+//!   cancellers can veto as usual.
 //! - `execute_now` runs an operation configured with a zero delay right away, without scheduling it
 //!   (when `get_min_delay` is zero too), so that the timelock can also stand in front of roles that act
 //!   at once, as a Trustline firewall does.
@@ -94,6 +97,8 @@ pub enum TrustlinedTimelockError {
     /// The operation is not configured with a zero delay, or the floor is above zero: it must be
     /// scheduled.
     OperationNotImmediate = 5007,
+    /// The operation is neither configured nor on the timelock itself: the timelock does not allow it.
+    OperationNotConfigured = 5008,
 }
 
 /// Delay and Trustline requirement of one operation (target + function name), as passed to the
@@ -232,8 +237,7 @@ impl CustomAccountInterface for TrustlinedTimelock {
 #[contractimpl]
 impl TrustlinedTimelock {
     /// * `min_delay` - Floor for every operation, in ledgers.
-    /// * `default_delay` - Delay of unconfigured operations and of operations on the timelock itself;
-    ///   at least `min_delay`.
+    /// * `default_delay` - Delay of operations on the timelock itself; at least `min_delay`.
     /// * `escape_delay` - From this delay on, scheduling needs no Trustline proof; at least
     ///   `default_delay` (e.g. 7 days, about 120,960 ledgers).
     /// * `proposers` - Accounts allowed to schedule (and cancel); they must be able to authenticate
@@ -241,7 +245,8 @@ impl TrustlinedTimelock {
     /// * `executors` - Accounts allowed to execute ready operations (none: anyone can).
     /// * `cancellers` - Accounts allowed to cancel only, besides the proposers: e.g. a multisig that can
     ///   veto any operation during its delay.
-    /// * `configs` - Initial per-operation configurations (e.g. `unpause` on the Validation Engine).
+    /// * `configs` - The operations the timelock allows at first, each with its delay and Trustline
+    ///   requirement (e.g. the admin functions of a Validation Engine, `unpause` among them).
     /// * `validation_engine` - Validation Engine checking the proposals.
     #[allow(clippy::too_many_arguments)]
     pub fn __constructor(
@@ -309,7 +314,7 @@ impl TrustlinedTimelock {
         read_validation_engine(e)
     }
 
-    /// Delay of unconfigured operations and of operations on the timelock itself.
+    /// Delay of operations on the timelock itself.
     pub fn get_default_delay(e: &Env) -> u32 {
         default_delay(e)
     }
@@ -319,7 +324,7 @@ impl TrustlinedTimelock {
         escape_delay(e)
     }
 
-    /// Configuration of `function` on `target`, or `None` when the defaults apply.
+    /// Configuration of `function` on `target`, or `None` when the operation is not allowed.
     pub fn get_operation_config(
         e: &Env,
         target: Address,
@@ -332,6 +337,8 @@ impl TrustlinedTimelock {
 
     /// Minimum delay and Trustline requirement to schedule `function(args)` on `target`, below the
     /// escape delay. With at least `max(delay, get_escape_delay())`, no Trustline proof is needed.
+    /// Fails with `OperationNotConfigured` if the operation is neither configured nor on the timelock
+    /// itself.
     pub fn get_operation_requirements(
         e: &Env,
         target: Address,
@@ -341,8 +348,8 @@ impl TrustlinedTimelock {
         requirements(e, &target, &function, &args)
     }
 
-    /// Sets the delay and Trustline requirement of `function` on `target`. Only through the timelock;
-    /// operations on the timelock itself cannot be configured.
+    /// Allows `function` on `target`, or changes its delay and Trustline requirement. Only through the
+    /// timelock; operations on the timelock itself cannot be configured.
     pub fn set_operation_config(
         e: &Env,
         target: Address,
@@ -355,7 +362,7 @@ impl TrustlinedTimelock {
         bump_instance(e);
     }
 
-    /// Puts `function` on `target` back to the defaults (default delay, Trustline required). Only
+    /// Takes `function` on `target` off the allowed operations: it can no longer be scheduled. Only
     /// through the timelock.
     pub fn clear_operation_config(e: &Env, target: Address, function: Symbol) {
         only_self(e);
@@ -366,8 +373,8 @@ impl TrustlinedTimelock {
         bump_instance(e);
     }
 
-    /// Sets the delay of unconfigured operations and of operations on the timelock itself. Only
-    /// through the timelock; at least `get_min_delay`, at most `get_escape_delay`.
+    /// Sets the delay of operations on the timelock itself. Only through the timelock; at least
+    /// `get_min_delay`, at most `get_escape_delay`.
     pub fn set_default_delay(e: &Env, new_delay: u32) {
         only_self(e);
         if new_delay < get_min_delay(e) {
@@ -410,8 +417,8 @@ impl TrustlinedTimelock {
     /// delay and executing it at once, in one call. Returns the call's return value.
     ///
     /// The caller must be a proposer, and an executor if executors are set. It needs a Trustline proof
-    /// if the operation requires one, as for scheduling it. Unconfigured operations and operations on
-    /// the timelock itself must always be scheduled.
+    /// if the operation requires one, as for scheduling it. Operations on the timelock itself must
+    /// always be scheduled.
     #[only_role(proposer, "proposer")]
     pub fn execute_now(
         e: &Env,
@@ -420,9 +427,8 @@ impl TrustlinedTimelock {
         args: Vec<Val>,
         proposer: Address,
     ) -> Val {
-        let configured = Self::get_operation_config(e, target.clone(), function.clone()).is_some();
         let required = requirements(e, &target, &function, &args);
-        if !configured || required.delay != 0 {
+        if target == e.current_contract_address() || required.delay != 0 {
             panic_with_error!(e, TrustlinedTimelockError::OperationNotImmediate);
         }
         if get_role_member_count(e, &EXECUTOR_ROLE) != 0 {
@@ -576,6 +582,8 @@ fn set_config(e: &Env, target: &Address, function: &Symbol, delay: u32, trustlin
     .publish(e);
 }
 
+/// Current delay of an operation; the default delay for one not allowed yet, so that allowing it is an
+/// operation on the timelock like any other.
 fn delay_of(e: &Env, target: &Address, function: &Symbol) -> u32 {
     e.storage()
         .instance()
@@ -613,10 +621,7 @@ fn requirements(
         .instance()
         .get::<_, OperationRequirements>(&DataKey::Config(target.clone(), function.clone()))
     {
-        None => OperationRequirements {
-            delay: default_delay(e),
-            trustline_required: true,
-        },
+        None => panic_with_error!(e, TrustlinedTimelockError::OperationNotConfigured),
         Some(config) => OperationRequirements {
             delay: config.delay.max(get_min_delay(e)),
             trustline_required: config.trustline_required,
