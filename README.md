@@ -88,7 +88,7 @@ impl MyContract {
 
 ### Using an existing Validation Engine instance
 
-Pass a previously deployed VE contract id into `__constructor` / `set_validation_engine`. There is no auto-deploy of the engine from the SDK — deploy the VE (or use Trustline’s production instance) first, then wire its address.
+Pass a previously deployed VE contract id into `__constructor` / `set_validation_engine`. There is no auto-deploy of the engine from the SDK: deploy your own instance from the published WASM hash first (see [From zero to a first protected call](#from-zero-to-a-first-protected-call)), then wire its address.
 
 ### Integration constraints
 
@@ -103,6 +103,47 @@ Pass a previously deployed VE contract id into `__constructor` / `set_validation
 - Keep `data` canonical and stable for each protected method (it is part of the intent id). Prefer `require_trustline!` / `require_trustline_addrs!` with an inline action name so encoding stays next to the check; the backend rebuilds the same bytes from structured `functionPrototype` + args.
 - Include recipients / tokens in the `addresses` list of `require_trustline_addrs!` when they matter to policy or sanctions.
 - Prefer upgrading the **VE instance** over forking validation logic into the dapp WASM.
+
+## From zero to a first protected call
+
+`require_trustline!` fails until Trustline has published a proof for that exact call. Five steps get you
+there:
+
+1. **Deploy your Validation Engine** from the TrustlineOracleVE WASM hash of your network, on the
+   [Supported Blockchains](https://dev.trustline.id/implementation-list) page (also in the
+   [`deployments.json`](https://github.com/TrustLine-id/stellar-validation-engine/blob/master/deployments.json)
+   of stellar-validation-engine):
+
+   ```bash
+   stellar contract deploy --wasm-hash <VE_WASM_HASH> --network testnet --source-account <you> -- \
+     --admin <admin> --auto-validity-secs 1800 --manual-validity-secs 432000 --max-skew-secs 60
+   ```
+
+   A proof can be used for `auto_validity_secs` once published (`manual_validity_secs` when the
+   engine's auditor approves it), and `max_skew_secs` is the clock difference it tolerates. Hand the
+   admin over to a timelock or a multisig later: see
+   [VE admin](https://github.com/TrustLine-id/stellar-validation-engine#ve-admin-admin).
+2. **Deploy your contract** with that engine's id (`set_validation_engine` in its constructor), or a
+   Trustline Firewall in front of an existing contract.
+3. **Register it** on the [Onboarding Portal](https://onboarding.trustline.id): its network, its
+   contract id (with a Firewall, the firewall's), its Validation Engine, and the policies mapped to its
+   protected functions.
+4. **Copy the client id** of your Onboarding Portal account: one for the account, whatever the number
+   of dApps and contracts it registers.
+5. **In your frontend**, call `trustline.validate()` of the [WebSDK](https://github.com/TrustLine-id/websdk)
+   with that client id (`chainId` `'1'` on mainnet, `'2'` on testnet), right before the invocation.
+   When the action is approved, it publishes the proof on chain. Then sign the invocation with the same
+   sender, contract, amount, function and arguments.
+
+If the call fails with `Error(Contract, #5)` (`NotApproved`), there is no proof for that exact call:
+
+- the contract is not registered, or the function has no policy;
+- `validate()` was not called, or the action was not approved;
+- the invocation differs from what was validated: sender, amount, function or an argument;
+- the proof expired, or an earlier call already used it: each proof covers one call.
+
+The engine's other errors: `#6` (`Sanctioned`) means that the sender, or an address passed to
+`require_trustline_addrs!`, is sanctioned, and `#10` (`Paused`) that the engine is paused.
 
 ## API Reference
 

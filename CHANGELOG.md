@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still repair the Validation Engine it relies on. Besides the proposers, `cancellers` passed to
   the constructor can veto any operation. No change to the `trustline-sdk` crate.
 
+### Documentation
+
+- README: from zero to a first protected call. Deploy a Validation Engine from the published WASM
+  hash, register the contract on the Onboarding Portal, get the account's client id, call the
+  WebSDK's `validate()` right before the invocation, and what `Error(Contract, #5)` means when there
+  is no proof.
+
 ## [0.3.0] - 2026-12-10
 
 ### Changed
