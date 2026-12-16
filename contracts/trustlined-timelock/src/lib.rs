@@ -24,6 +24,9 @@
 //!   this delay needs no Trustline proof. The timelock relies on a Validation Engine it may administer
 //!   itself: if that engine stays paused or cannot validate proofs, proposers can still repair it, or
 //!   change anything else, on this longer delay, which cancellers can veto as usual.
+//! - `execute_now` runs an operation configured with a zero delay right away, without scheduling it
+//!   (when `get_min_delay` is zero too), so that the timelock can also stand in front of roles that act
+//!   at once, as a Trustline firewall does.
 //!
 //! # Safety rules
 //!
@@ -88,6 +91,9 @@ pub enum TrustlinedTimelockError {
     /// The timelock is its own admin for good: its admin cannot be transferred, renounced or
     /// replaced per role.
     AdminLocked = 5006,
+    /// The operation is not configured with a zero delay, or the floor is above zero: it must be
+    /// scheduled.
+    OperationNotImmediate = 5007,
 }
 
 /// Delay and Trustline requirement of one operation (target + function name), as passed to the
@@ -154,6 +160,13 @@ pub struct DefaultDelayChanged {
 pub struct EscapeDelayChanged {
     pub old_delay: u32,
     pub new_delay: u32,
+}
+
+#[contractevent(topics = ["tl_lock", "exec_now"], data_format = "vec")]
+pub struct CallExecutedNow {
+    pub target: Address,
+    pub function: Symbol,
+    pub args: Vec<Val>,
 }
 
 #[contract]
@@ -390,6 +403,44 @@ impl TrustlinedTimelock {
             .instance()
             .set(&DataKey::EscapeDelay, &new_delay);
         bump_instance(e);
+    }
+
+    /// Runs `function(args)` on `target` right away, without scheduling it, if the operation is
+    /// configured with a zero delay and `get_min_delay` is zero: the same as scheduling it with a zero
+    /// delay and executing it at once, in one call. Returns the call's return value.
+    ///
+    /// The caller must be a proposer, and an executor if executors are set. It needs a Trustline proof
+    /// if the operation requires one, as for scheduling it. Unconfigured operations and operations on
+    /// the timelock itself must always be scheduled.
+    #[only_role(proposer, "proposer")]
+    pub fn execute_now(
+        e: &Env,
+        target: Address,
+        function: Symbol,
+        args: Vec<Val>,
+        proposer: Address,
+    ) -> Val {
+        let configured = Self::get_operation_config(e, target.clone(), function.clone()).is_some();
+        let required = requirements(e, &target, &function, &args);
+        if !configured || required.delay != 0 {
+            panic_with_error!(e, TrustlinedTimelockError::OperationNotImmediate);
+        }
+        if get_role_member_count(e, &EXECUTOR_ROLE) != 0 {
+            ensure_role(e, &EXECUTOR_ROLE, &proposer);
+        }
+        if required.trustline_required && escape_delay(e) > 0 {
+            let env = e.clone();
+            require_trustline!(env, proposer, 0, "execute_now"(target, function, args));
+        }
+        bump_instance(e);
+        let result: Val = e.invoke_contract(&target, &function, args.clone());
+        CallExecutedNow {
+            target,
+            function,
+            args,
+        }
+        .publish(e);
+        result
     }
 }
 

@@ -4,14 +4,14 @@ use mock_validation_engine::{MockValidationEngine, MockValidationEngineClient};
 use soroban_sdk::{
     auth::{Context, ContractContext},
     contract, contractimpl, contracttype,
-    testutils::{Address as _, BytesN as _, Ledger, MockAuth, MockAuthInvoke},
-    vec, Address, BytesN, Env, Error, IntoVal, Symbol, Val, Vec,
+    testutils::{Address as _, BytesN as _, Events as _, Ledger, MockAuth, MockAuthInvoke},
+    vec, Address, BytesN, Env, Error, Event as _, IntoVal, Symbol, Val, Vec,
 };
 use stellar_access::access_control::AccessControlStorageKey;
 use stellar_governance::timelock::{OperationState, TimelockError};
 
 use crate::{
-    OperationConfig, OperationMeta, OperationRequirements, TrustlinedTimelock,
+    CallExecutedNow, OperationConfig, OperationMeta, OperationRequirements, TrustlinedTimelock,
     TrustlinedTimelockClient, TrustlinedTimelockError,
 };
 
@@ -84,6 +84,16 @@ fn contract_error(error: TrustlinedTimelockError) -> Error {
 }
 
 fn setup(configs: impl Fn(&Env, &Address) -> Vec<OperationConfig>) -> Setup {
+    setup_with(MIN, DEFAULT, false, configs)
+}
+
+/// `open_execution`: no executors, so anyone can execute.
+fn setup_with(
+    min: u32,
+    default: u32,
+    open_execution: bool,
+    configs: impl Fn(&Env, &Address) -> Vec<OperationConfig>,
+) -> Setup {
     let e = Env::default();
     e.mock_all_auths();
     let proposer = Address::generate(&e);
@@ -96,11 +106,15 @@ fn setup(configs: impl Fn(&Env, &Address) -> Vec<OperationConfig>) -> Setup {
         &timelock_id,
         TrustlinedTimelock,
         (
-            MIN,
-            DEFAULT,
+            min,
+            default,
             ESCAPE,
             vec![&e, proposer.clone()],
-            vec![&e, executor.clone()],
+            if open_execution {
+                Vec::new(&e)
+            } else {
+                vec![&e, executor.clone()]
+            },
             vec![&e, canceller.clone()],
             configs(&e, &target_id),
             engine_id.clone(),
@@ -788,4 +802,156 @@ fn the_admin_stays_the_timelock() {
     );
     assert_eq!(s.timelock.get_admin(), Some(self_));
     assert_eq!(s.timelock.get_role_admin(&sym(e, "proposer")), None);
+}
+
+/// `set_value` acts at once, with a proof; `unpause` at once, without one.
+fn immediate_configs(e: &Env, target: &Address) -> Vec<OperationConfig> {
+    vec![
+        e,
+        OperationConfig {
+            target: target.clone(),
+            function: sym(e, "set_value"),
+            delay: 0,
+            trustline_required: true,
+        },
+        OperationConfig {
+            target: target.clone(),
+            function: sym(e, "unpause"),
+            delay: 0,
+            trustline_required: false,
+        },
+    ]
+}
+
+#[test]
+fn execute_now_runs_an_operation_configured_with_a_zero_delay_with_a_proof() {
+    let s = setup_with(0, DEFAULT, true, immediate_configs);
+    let e = &s.e;
+    let (t, f, args) = (
+        s.target.address.clone(),
+        sym(e, "set_value"),
+        vec![e, 42u32.into_val(e)],
+    );
+
+    s.engine.set_should_pass(&false);
+    assert!(s
+        .timelock
+        .try_execute_now(&t, &f, &args, &s.proposer)
+        .is_err());
+    assert_eq!(s.target.value(), 0);
+
+    // Only the proposer signs: the target accepts the timelock as its direct caller
+    s.engine.set_should_pass(&true);
+    s.timelock
+        .mock_auths(&[MockAuth {
+            address: &s.proposer,
+            invoke: &MockAuthInvoke {
+                contract: &s.timelock.address,
+                fn_name: "execute_now",
+                args: (t.clone(), f.clone(), args.clone(), s.proposer.clone()).into_val(e),
+                sub_invokes: &[],
+            },
+        }])
+        .execute_now(&t, &f, &args, &s.proposer);
+    let executed = CallExecutedNow {
+        target: t.clone(),
+        function: f.clone(),
+        args: args.clone(),
+    };
+    assert!(e
+        .events()
+        .all()
+        .filter_by_contract(&s.timelock.address)
+        .events()
+        .contains(&executed.to_xdr(e, &s.timelock.address)));
+    assert_eq!(s.target.value(), 42);
+
+    // Configured without a proof
+    s.engine.set_should_pass(&false);
+    s.timelock
+        .execute_now(&t, &sym(e, "unpause"), &Vec::new(e), &s.proposer);
+    assert!(!s.target.paused());
+}
+
+fn not_immediate<T>(result: Result<T, Result<Error, soroban_sdk::InvokeError>>) -> bool {
+    result.err()
+        == Some(Ok(contract_error(
+            TrustlinedTimelockError::OperationNotImmediate,
+        )))
+}
+
+#[test]
+fn execute_now_refuses_operations_that_must_be_scheduled() {
+    // Even when unconfigured operations need no delay
+    let s = setup_with(0, 0, true, unpause_config);
+    let e = &s.e;
+    let t = s.target.address.clone();
+
+    // Configured with a delay
+    assert!(not_immediate(s.timelock.try_execute_now(
+        &t,
+        &sym(e, "unpause"),
+        &Vec::new(e),
+        &s.proposer
+    )));
+    // Unconfigured
+    assert!(not_immediate(s.timelock.try_execute_now(
+        &t,
+        &sym(e, "set_value"),
+        &vec![e, 1u32.into_val(e)],
+        &s.proposer
+    )));
+    // The timelock itself
+    assert!(not_immediate(s.timelock.try_execute_now(
+        &s.timelock.address,
+        &sym(e, "set_default_delay"),
+        &vec![e, 0u32.into_val(e)],
+        &s.proposer
+    )));
+}
+
+#[test]
+fn execute_now_refuses_a_zero_delay_while_the_floor_is_above_zero() {
+    let s = setup_with(MIN, DEFAULT, true, immediate_configs);
+    let e = &s.e;
+    assert!(not_immediate(s.timelock.try_execute_now(
+        &s.target.address,
+        &sym(e, "unpause"),
+        &Vec::new(e),
+        &s.proposer
+    )));
+}
+
+#[test]
+fn execute_now_needs_a_proposer_who_must_also_be_an_executor_when_executors_are_set() {
+    let open = setup_with(0, DEFAULT, true, immediate_configs);
+    let e = &open.e;
+    let (t, f) = (open.target.address.clone(), sym(e, "unpause"));
+    for account in [Address::generate(e), open.canceller.clone()] {
+        assert!(open
+            .timelock
+            .try_execute_now(&t, &f, &Vec::new(e), &account)
+            .is_err());
+    }
+    assert!(open.target.paused());
+
+    let closed = setup_with(0, DEFAULT, false, immediate_configs);
+    let e = &closed.e;
+    let t = closed.target.address.clone();
+    for account in [closed.proposer.clone(), closed.executor.clone()] {
+        assert!(closed
+            .timelock
+            .try_execute_now(&t, &f, &Vec::new(e), &account)
+            .is_err());
+    }
+    // Through a scheduled operation in practice; all auths are mocked here
+    closed.timelock.grant_role(
+        &closed.proposer,
+        &sym(e, "executor"),
+        &closed.timelock.address,
+    );
+    closed
+        .timelock
+        .execute_now(&t, &f, &Vec::new(e), &closed.proposer);
+    assert!(!closed.target.paused());
 }

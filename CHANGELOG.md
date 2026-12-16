@@ -16,7 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   current delay; `cancel` and `execute` never need a proof. An escape delay (`escape_delay`,
   e.g. 7 days) lets proposers schedule any operation without a proof, so that the timelock can
   still repair the Validation Engine it relies on. Besides the proposers, `cancellers` passed to
-  the constructor can veto any operation. No change to the `trustline-sdk` crate.
+  the constructor can veto any operation. `execute_now` runs an operation configured with a zero
+  delay right away, in one call, when the floor is zero too, so that the timelock can also stand in
+  front of roles that act at once, as a firewall does (`#5007` for operations that must be
+  scheduled). No change to the `trustline-sdk` crate.
 
 ### Security
 

@@ -284,7 +284,7 @@ Protect a third-party contract **without** embedding Trustline in the target. Se
 2. Operate the target only through the firewall
 3. Firewall runs Trustline, then CPI-forwards to the target
 
-When a protocol has several distinct roles, deploy **one firewall per role** — each with its own operators and Trustline validation — rather than a single shared forwarder for all roles.
+When a protocol has several distinct roles, deploy **one firewall per role** — each with its own operators and Trustline validation — rather than a single shared forwarder for all roles. To give a role delays, cancellers or an escape hatch as well, put a [Trustline-protected timelock](#immediate-operations) in front of it instead.
 
 #### Access model
 
@@ -326,6 +326,7 @@ Each operation, identified by its target contract and function name, has a delay
 |---|---|---|
 | Not configured | `get_default_delay()` | required |
 | Configured (`set_operation_config`) | its own delay, at least `get_min_delay()` | as configured |
+| Configured with a zero delay, with `get_min_delay()` zero | none: `execute_now` runs it at once (see [Immediate operations](#immediate-operations)) | as configured |
 | On the timelock itself (roles, delays, configuration) | at least `get_default_delay()`, and at least the current delay of the operation being reconfigured (of the escape delay, for `set_escape_delay`) | required, not configurable |
 | Any operation scheduled with at least `get_escape_delay()` | as above | **not required** (escape hatch, see below) |
 | `cancel` (proposers, cancellers), `execute` (executors, or anyone if there are none) | — | never |
@@ -348,13 +349,19 @@ The timelock is its own admin, for good. Its settings (`set_operation_config`, `
 
 Soroban does not let a contract call itself. An operation on the timelock itself is therefore scheduled as usual, and once ready it is executed by calling the function directly (`set_operation_config`, `grant_role`, …) with the timelock's authorization, as in OpenZeppelin's `timelock-controller` example. The timelock's `__check_auth` accepts the call only if the matching operation is ready, and marks it as done.
 
+#### Immediate operations
+
+`execute_now(target, function, args, proposer)` runs an operation configured with a zero delay right away, in one call, without scheduling it, and returns the call's return value: the same as scheduling it with a zero delay and executing it at once. It needs `get_min_delay()` to be zero and the operation to be configured with a zero delay; the caller must be a proposer, and an executor if executors are set, with a Trustline proof if the operation requires one. Unconfigured operations and operations on the timelock itself are always scheduled (`#5007` otherwise). Cancellers cannot veto an immediate operation: configure a zero delay only for operations that must act at once.
+
+The timelock can then stand in front of every role of a protected contract, as a [Trustline Firewall](#trustline-firewall-access-controlled-gateway) does, one timelock per role: on a vault, for example, a real delay for the owner's operations, and zero delays for the allocator's reallocations and the sentinel's emergency operations. The target sees the timelock as its direct caller, so its `require_auth` on the role passes, as with a firewall. Unlike a firewall's operators, the proposers and executors of a role change only through scheduled operations, under the cancellers' veto.
+
 #### Escape hatch
 
 The timelock relies on a Validation Engine, often the very one it administers. If that engine cannot validate proofs (it stays paused, its registry no longer trusts the oracle, a proposer can no longer authenticate), operations that need a proof could not be scheduled, including the ones that would repair it. A proposer can therefore schedule **any** operation without a proof with a delay of at least `get_escape_delay()` (recommended: 7 days, about 120,960 ledgers). Cancellers can veto it like any other operation, and a delay configured above the escape delay still applies. Changing the escape delay (`set_escape_delay`) needs at least the current escape delay; the default delay cannot exceed it.
 
 #### Registering the timelock with Trustline
 
-The timelock is a protected contract like any other: its `schedule` asks Trustline for a proof for the proposer. Register it on [onboarding.trustline.id](https://onboarding.trustline.id), which does this for you if you wish: its contract id on your network, the Validation Engine it was deployed with (`validation_engine()`), and a policy for the function `schedule` (value 0), e.g. "the proposer is a known member of the team". The proof covers the whole call, so the policy sees the target, the function and its arguments. Until it is registered, Trustline refuses every proof for it: only operations configured without a proof, and the escape hatch, can be scheduled.
+The timelock is a protected contract like any other: its `schedule` and `execute_now` ask Trustline for a proof for the proposer. Register it on [onboarding.trustline.id](https://onboarding.trustline.id), which does this for you if you wish: its contract id on your network, the Validation Engine it was deployed with (`validation_engine()`), and a policy for the functions `schedule` and `execute_now` (value 0), e.g. "the proposer is a known member of the team". The proof covers the whole call, so the policy sees the target, the function and its arguments. Until it is registered, Trustline refuses every proof for it: only operations configured without a proof, and the escape hatch, can be scheduled.
 
 #### Incident response
 
