@@ -201,3 +201,6 @@ fn bump_persistent(env: &Env, key: &DataKey) {
         .persistent()
         .extend_ttl(key, max.saturating_sub(week), max);
 }
+
+#[cfg(test)]
+mod test;

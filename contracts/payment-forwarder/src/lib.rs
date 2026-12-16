@@ -71,3 +71,6 @@ impl PaymentForwarder {
         token::Client::new(&env, &token).transfer(&sender, &destination, &amount);
     }
 }
+
+#[cfg(test)]
+mod test;

@@ -16,3 +16,5 @@ trustline-sdk = { workspace = true }
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
 trustline-sdk = { workspace = true, features = ["testutils"] }
+mock-validation-engine = { path = "../mock-validation-engine" }
+protected-counter = { path = "../protected-counter" }

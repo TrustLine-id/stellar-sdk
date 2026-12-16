@@ -1,6 +1,10 @@
 #![cfg(test)]
 
-use soroban_sdk::{testutils::Address as _, Address, Bytes, BytesN, Env};
+use soroban_sdk::{
+    bytesn,
+    testutils::{Address as _, Ledger},
+    Address, Bytes, BytesN, Env,
+};
 
 use crate::{encode_call_data, encode_intent, final_tx_id, intent_id, ValidationMode};
 
@@ -62,6 +66,45 @@ fn intent_id_changes_when_inputs_change() {
             &protocol,
             42,
             &data
+        )
+    );
+}
+
+/// Ids computed outside this crate, with `@stellar/stellar-sdk` and the formula documented on
+/// `intent_id`. The backend and the deployed engines rely on them: a change here breaks every proof.
+#[test]
+fn ids_match_a_fixed_vector() {
+    let env = Env::default();
+    let testnet = Bytes::from_slice(&env, b"Test SDF Network ; September 2015");
+    env.ledger()
+        .set_network_id(env.crypto().sha256(&testnet).to_array());
+    let address = |strkey| Address::from_str(&env, strkey);
+    let sender = address("GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H");
+    let protocol = address("CABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAFNSZ");
+    let destination = address("CABQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGAYDAMBQGCK3");
+    let amount: i128 = 10_000_000;
+
+    let data = encode_intent(&env, "pay", (destination, amount));
+    let id = intent_id(
+        &env,
+        ValidationMode::Dapp,
+        &sender,
+        &protocol,
+        amount,
+        &data,
+    );
+    assert_eq!(
+        id,
+        bytesn!(
+            &env,
+            0xa414fea716fd4a4ed91f9972826cce43ea93c17d6d34a4490deb1659bfb8a43e
+        )
+    );
+    assert_eq!(
+        final_tx_id(&env, &id, 1_700_000_000),
+        bytesn!(
+            &env,
+            0x87b65a9a5d9dfc92fbca82c342148ba68ddfe859d0d36122ee1ccc8c6d60cf88
         )
     );
 }
