@@ -1,8 +1,8 @@
 use mock_validation_engine::{MockValidationEngine, MockValidationEngineClient};
 use protected_counter::{ProtectedCounter, ProtectedCounterClient};
 use soroban_sdk::{
-    contract, contractimpl, symbol_short, testutils::Address as _, vec, Address, Bytes, Env,
-    IntoVal, Symbol, Val, Vec,
+    contract, contractimpl, symbol_short, testutils::Address as _, vec, Address, Bytes, BytesN,
+    Env, IntoVal, Symbol, Val, Vec,
 };
 use trustline_sdk::encode_intent;
 
@@ -33,7 +33,14 @@ fn setup_with(env: Env, engine: &Address) -> Setup {
     let counter = env.register(ProtectedCounter, (&owner,));
     let firewall = env.register(
         TrustlineFirewall,
-        (&counter, engine, &owner, Some(operator.clone()), false),
+        (
+            &counter,
+            None::<BytesN<32>>,
+            Some(engine.clone()),
+            &owner,
+            Some(operator.clone()),
+            false,
+        ),
     );
     let counter = ProtectedCounterClient::new(&env, &counter);
     counter.set_admin(&firewall);
@@ -129,6 +136,14 @@ struct RecordingEngine;
 
 #[contractimpl]
 impl RecordingEngine {
+    pub fn admin(env: Env) -> Address {
+        env.current_contract_address()
+    }
+
+    pub fn trustline_oracle_enabled(_env: Env) -> bool {
+        true
+    }
+
     pub fn require_trustline(
         env: Env,
         protocol: Address,
@@ -175,4 +190,35 @@ fn the_proof_covers_the_function_and_its_arguments() {
     s.firewall.set_owner(&account);
     let data = encode_intent(&s.env, "set_owner", account.clone());
     assert_received(&s.owner, data);
+}
+
+/// The Validation Engine published on mainnet (WASM hash
+/// e7b1c3c2c3c1d131385f45b6bc01b591f43db6dd9121a69794cc5993e84069c1).
+const VALIDATION_ENGINE_WASM: &[u8] = include_bytes!("../../../testdata/trustline_oracle_ve.wasm");
+
+#[test]
+fn deploys_its_own_engine_with_the_owner_as_admin() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let wasm_hash = env
+        .deployer()
+        .upload_contract_wasm(Bytes::from_slice(&env, VALIDATION_ENGINE_WASM));
+    let owner = Address::generate(&env);
+    let counter = env.register(ProtectedCounter, (&owner,));
+    let firewall = env.register(
+        TrustlineFirewall,
+        (
+            &counter,
+            Some(wasm_hash),
+            None::<Address>,
+            &owner,
+            None::<Address>,
+            false,
+        ),
+    );
+    let engine = TrustlineFirewallClient::new(&env, &firewall).validation_engine();
+    assert_eq!(
+        trustline_sdk::ValidationEngineClient::new(&env, &engine).admin(),
+        owner
+    );
 }

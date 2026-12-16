@@ -26,6 +26,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   7 days, 30 days recommended) expires: it is as if it had never been scheduled, so that a forgotten
   one cannot be executed much later. The expiration is set when the operation is scheduled
   (`get_expiration`), so `set_grace_period` applies only to the operations scheduled afterwards. No change to the `trustline-sdk` crate.
+- `init_validation_engine(env, wasm_hash, engine, initial_owner)`: deploys the contract's Validation
+  Engine, or adopts an existing one. `deploy_validation_engine(env, wasm_hash, initial_owner)`
+  deploys a new engine from its published WASM hash in the contract's constructor, in the same
+  transaction, with `initial_owner` as its admin and the default durations
+  (`DEFAULT_AUTO_VALIDITY_SECS`, `DEFAULT_MANUAL_VALIDITY_SECS`, `DEFAULT_MAX_SKEW_SECS`); its address
+  derives from the contract's. Events `ValidationEngineDeployed` and `ValidationEngineAdopted`.
+  `ValidationEngineClient` gains `admin` and `trustline_oracle_enabled`.
+- `TrustlineError`: the crate's errors are numbered, since a panic message is lost once a contract is
+  compiled to WASM: `InvalidValidationEngine` (`#6001`), `AlreadyInitialized` (`#6002`) and
+  `ValidationEngineNotSet` (`#6003`, a protected call on a contract without an engine).
+
+### Changed
+
+- **Breaking:** `set_validation_engine` (adopting an existing engine) checks the binding, since a
+  contract is bound to its engine for good. The address must be a Validation Engine: it must answer
+  `admin()` and `trustline_oracle_enabled()`, and the call fails with `InvalidValidationEngine` (`#6001`)
+  otherwise (an account, a missing contract, another contract). The engine's admin must authorize
+  the binding (`admin.require_auth()`). Before, any address was stored, and a wrong one left the
+  contract, and any role it holds on another contract, unusable. The engine is set once: a second
+  call fails with `AlreadyInitialized` (`#6002`). **Migration:** deploy contracts that reuse an engine from
+  the engine's admin; test engines must implement `admin` and `trustline_oracle_enabled` (the
+  `mock-validation-engine` does, with `set_admin`).
+- **Breaking:** the example contracts deploy or adopt their engine through `init_validation_engine`:
+  their constructors take `(validation_engine_wasm_hash, validation_engine, owner)` in place of
+  `validation_engine`. `trustline-firewall`: `(target, validation_engine_wasm_hash,
+  validation_engine, initial_owner, initial_operator, initial_public_forward)`, and a new
+  `validation_engine()` view; `payment-forwarder`: `(validation_engine_wasm_hash, validation_engine,
+  validation_engine_owner)`; `trustlined-timelock`: `(..., configs, validation_engine_wasm_hash,
+  validation_engine, validation_engine_owner)`.
 
 ### Security
 
@@ -38,8 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- README: from zero to a first protected call. Deploy a Validation Engine from the published WASM
-  hash, register the contract on the Onboarding Portal, get the account's client id, call the
+- README: from zero to a first protected call. Deploy the contract with the Validation Engine's
+  published WASM hash (it deploys its own engine), register the contract on the Onboarding Portal, get the account's client id, call the
   WebSDK's `validate()` right before the invocation, and what `Error(Contract, #5)` means when there
   is no proof.
 - A timelock must not own a `trustline-firewall`, whose settings would be locked: the timelock

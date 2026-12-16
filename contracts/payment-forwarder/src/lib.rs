@@ -4,10 +4,9 @@
 //!
 //! Guards native / SEP-41 transfers with Trustline `require_trustline_addrs!`.
 
-use soroban_sdk::{contract, contractimpl, token, Address, Env};
+use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env};
 use trustline_sdk::{
-    require_trustline_addrs, set_validation_engine,
-    validation_engine as read_validation_engine,
+    init_validation_engine, require_trustline_addrs, validation_engine as read_validation_engine,
 };
 
 #[contract]
@@ -15,9 +14,23 @@ pub struct PaymentForwarder;
 
 #[contractimpl]
 impl PaymentForwarder {
-    /// Pass the deployed Validation Engine instance address.
-    pub fn __constructor(env: Env, validation_engine: Address) {
-        set_validation_engine(&env, &validation_engine);
+    /// * `validation_engine_wasm_hash` - Validation Engine WASM hash (used if `validation_engine` is
+    ///   `None` to deploy a new engine).
+    /// * `validation_engine` - Existing Validation Engine; if `Some`, used directly (deploy from its
+    ///   admin).
+    /// * `validation_engine_owner` - Admin of the Validation Engine if a new one is deployed.
+    pub fn __constructor(
+        env: Env,
+        validation_engine_wasm_hash: Option<BytesN<32>>,
+        validation_engine: Option<Address>,
+        validation_engine_owner: Address,
+    ) {
+        init_validation_engine(
+            &env,
+            validation_engine_wasm_hash,
+            validation_engine,
+            &validation_engine_owner,
+        );
     }
 
     pub fn validation_engine(env: Env) -> Address {

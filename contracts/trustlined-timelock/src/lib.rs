@@ -78,7 +78,7 @@ use stellar_governance::timelock::{
 };
 use stellar_macros::only_role;
 use trustline_sdk::{
-    require_trustline, set_validation_engine, validation_engine as read_validation_engine,
+    init_validation_engine, require_trustline, validation_engine as read_validation_engine,
 };
 
 const PROPOSER_ROLE: Symbol = symbol_short!("proposer");
@@ -282,7 +282,12 @@ impl TrustlinedTimelock {
     ///   veto any operation during its delay.
     /// * `configs` - The operations the timelock allows at first, each with its delay and Trustline
     ///   requirement (e.g. the admin functions of a Validation Engine, `unpause` among them).
-    /// * `validation_engine` - Validation Engine checking the proposals.
+    /// * `validation_engine_wasm_hash` - Validation Engine WASM hash (used if `validation_engine` is
+    ///   `None` to deploy a new engine checking the proposals).
+    /// * `validation_engine` - Existing Validation Engine checking the proposals; if `Some`, used
+    ///   directly. To share the engine of the contracts the timelock administers, pass it here and
+    ///   deploy the timelock from the engine's admin, before the admin moves to the timelock.
+    /// * `validation_engine_owner` - Admin of the Validation Engine if a new one is deployed.
     #[allow(clippy::too_many_arguments)]
     pub fn __constructor(
         e: &Env,
@@ -294,7 +299,9 @@ impl TrustlinedTimelock {
         executors: Vec<Address>,
         cancellers: Vec<Address>,
         configs: Vec<OperationConfig>,
-        validation_engine: Address,
+        validation_engine_wasm_hash: Option<BytesN<32>>,
+        validation_engine: Option<Address>,
+        validation_engine_owner: Address,
     ) {
         // The timelock administers itself, for good (see `AccessControl` below)
         let admin_addr = e.current_contract_address();
@@ -333,7 +340,12 @@ impl TrustlinedTimelock {
                 config.trustline_required,
             );
         }
-        set_validation_engine(e, &validation_engine);
+        init_validation_engine(
+            e,
+            validation_engine_wasm_hash,
+            validation_engine,
+            &validation_engine_owner,
+        );
         bump_instance(e);
     }
 

@@ -3,7 +3,7 @@ use soroban_sdk::{
     contract, contractimpl,
     testutils::{Address as _, AuthorizedFunction},
     token::{StellarAssetClient, TokenClient},
-    vec, Address, Bytes, Env, Symbol, Vec,
+    vec, Address, Bytes, BytesN, Env, Symbol, Vec,
 };
 use trustline_sdk::encode_intent;
 
@@ -25,7 +25,11 @@ fn setup(env: Env, engine: &Address) -> Setup {
         .register_stellar_asset_contract_v2(Address::generate(&env))
         .address();
     StellarAssetClient::new(&env, &token).mint(&sender, &1_000);
-    let forwarder = env.register(PaymentForwarder, (engine,));
+    let owner = Address::generate(&env);
+    let forwarder = env.register(
+        PaymentForwarder,
+        (None::<BytesN<32>>, Some(engine.clone()), owner),
+    );
     Setup {
         forwarder: PaymentForwarderClient::new(&env, &forwarder),
         token: TokenClient::new(&env, &token),
@@ -112,6 +116,14 @@ struct RecordingEngine;
 
 #[contractimpl]
 impl RecordingEngine {
+    pub fn admin(env: Env) -> Address {
+        env.current_contract_address()
+    }
+
+    pub fn trustline_oracle_enabled(_env: Env) -> bool {
+        true
+    }
+
     pub fn require_trustline_addrs(
         env: Env,
         protocol: Address,

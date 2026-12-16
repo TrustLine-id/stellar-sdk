@@ -2,10 +2,10 @@
 
 //! Test harness contract exercising Trustline SDK guard helpers.
 
-use soroban_sdk::{contract, contractimpl, Address, Bytes, Env};
+use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env};
 use trustline_sdk::{
-    check_trustline_status, encode_call_data, require_trustline, require_trustline_addrs,
-    set_validation_engine, validation_engine as read_validation_engine,
+    check_trustline_status, encode_call_data, init_validation_engine, require_trustline,
+    require_trustline_addrs, validation_engine as read_validation_engine,
 };
 
 #[contract]
@@ -13,9 +13,20 @@ pub struct TestTrustlinedClient;
 
 #[contractimpl]
 impl TestTrustlinedClient {
-    /// Store an existing Validation Engine instance (Soroban: no auto-deploy proxy).
-    pub fn __constructor(env: Env, validation_engine: Address) {
-        set_validation_engine(&env, &validation_engine);
+    /// Deploys a new Validation Engine from `validation_engine_wasm_hash`, or adopts
+    /// `validation_engine`.
+    pub fn __constructor(
+        env: Env,
+        validation_engine_wasm_hash: Option<BytesN<32>>,
+        validation_engine: Option<Address>,
+        validation_engine_owner: Address,
+    ) {
+        init_validation_engine(
+            &env,
+            validation_engine_wasm_hash,
+            validation_engine,
+            &validation_engine_owner,
+        );
     }
 
     pub fn validation_engine(env: Env) -> Address {

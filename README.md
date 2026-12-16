@@ -13,7 +13,7 @@ A Rust / Soroban SDK for protecting Stellar smart contracts from unauthorized ac
 - ✅ **Thin CPI helpers** — `require_trustline!` / `require_trustline_addrs!` / `require_trustline_adv!` (+ low-level `*_raw`)
 - ✅ **SEP-41 / native SAC examples** — Payment Forwarder for guarded transfers
 - ✅ **Firewall gateway example** — Trustline Firewall with owner / operators / `public_forward` + generic `forward`
-- ✅ **Flexible Integration** — Point at any deployed Validation Engine instance
+- ✅ **Flexible Integration** — Deploy a Validation Engine with your contract, or reuse an existing one
 - ✅ **Trustline-protected timelock** — OpenZeppelin timelock whose proposals need a Trustline proof, with a delay per operation
 
 ## Installation
@@ -46,7 +46,7 @@ Validation is performed through a small set of on-chain/off-chain components:
 
 In short: your contract → Validation Engine instance → (registry + optional sanctions) + Oracle backend.
 
-You deploy (or reuse) a VE instance separately, then pass its address into your contract `__constructor` via `set_validation_engine`.
+Your contract deploys its own VE instance from the published WASM hash, in its `__constructor`, or reuses an existing one: both go through `init_validation_engine` (see [Deploying a new Validation Engine instance](#deploying-a-new-validation-engine-instance) and [Using an existing Validation Engine instance](#using-an-existing-validation-engine-instance)).
 
 ## Quick Start
 
@@ -54,18 +54,31 @@ You deploy (or reuse) a VE instance separately, then pass its address into your 
 
 ```rust
 #![no_std]
-use soroban_sdk::{contract, contractimpl, Address, Env};
-use trustline_sdk::{
-    require_trustline, require_trustline_addrs, set_validation_engine,
-};
+use soroban_sdk::{contract, contractimpl, Address, BytesN, Env};
+use trustline_sdk::{init_validation_engine, require_trustline, require_trustline_addrs};
 
 #[contract]
 pub struct MyContract;
 
 #[contractimpl]
 impl MyContract {
-    pub fn __constructor(env: Env, validation_engine: Address) {
-        set_validation_engine(&env, &validation_engine);
+    pub fn __constructor(
+        env: Env,
+        validation_engine_wasm_hash: Option<BytesN<32>>,
+        validation_engine: Option<Address>,
+        validation_engine_owner: Address,
+    ) {
+        init_validation_engine(
+            &env,
+            validation_engine_wasm_hash,
+            validation_engine,
+            &validation_engine_owner,
+        );
+    }
+
+    /// The contract's engine: you need its address to register the contract.
+    pub fn validation_engine(env: Env) -> Address {
+        trustline_sdk::validation_engine(&env)
     }
 
     pub fn transfer(env: Env, sender: Address, amount: i128) {
@@ -86,15 +99,48 @@ impl MyContract {
 }
 ```
 
+### Validation Engine owner
+
+The third argument, `validation_engine_owner`, is the admin of the Validation Engine deployed with your contract (it also becomes the engine's auditor and only pauser). Pass your deployer account to keep the usual flow (onboard and configure the engine, then hand its admin over to a timelock), or your multisig directly. The argument is ignored when reusing an existing engine (see below).
+
 ### Using an existing Validation Engine instance
 
-Pass a previously deployed VE contract id into `__constructor` / `set_validation_engine`. There is no auto-deploy of the engine from the SDK: deploy your own instance from the published WASM hash first (see [From zero to a first protected call](#from-zero-to-a-first-protected-call)), then wire its address.
+To reuse an engine, pass its contract id as `validation_engine` (the WASM hash and the owner are then ignored):
+
+```rust
+init_validation_engine(&env, None, Some(existing_engine), &owner);
+// or directly: set_validation_engine(&env, &existing_engine);
+```
+
+A contract is bound to its engine for good, so reusing one is checked:
+
+- the address must be a Validation Engine: the deployment fails with `InvalidValidationEngine` (`#6001`, see [how to read it](#errors-of-the-sdk)) for an account, a missing contract or another contract;
+- the engine's admin must authorize it (`admin.require_auth()`): deploy your contract from the engine's admin account. When that account sends the deployment, its signature of the transaction is enough.
+
+Once the engine's admin is a timelock, which cannot deploy contracts, **no new contract can reuse the engine**. Contracts meant to share an engine (for example a vault and its adapters) must therefore be deployed together, from the admin account, before the admin is handed over to the timelock. A contract added later gets its own engine.
+
+If the engine can no longer validate proofs, its admin repairs it: `upgrade`, `update_validation_registry`, or, as a last resort, `set_validation_configuration` with Trustline disabled.
+
+### Deploying a new Validation Engine instance
+
+To deploy a new engine, pass the TrustlineOracleVE WASM hash of your network (on the [Supported Blockchains](https://dev.trustline.id/implementation-list) page, also in the [`deployments.json`](https://github.com/TrustLine-id/stellar-validation-engine/blob/master/deployments.json) of stellar-validation-engine) and `None` for the engine. The engine is deployed and initialized **atomically** during your contract's deployment, from your contract's own address, so it needs no other signature:
+
+```rust
+init_validation_engine(&env, Some(wasm_hash), None, &owner);
+// or directly: deploy_validation_engine(&env, &wasm_hash, &owner);
+```
+
+The engine is created with the default durations: a proof can be used for `DEFAULT_AUTO_VALIDITY_SECS` (30 minutes) once published, or `DEFAULT_MANUAL_VALIDITY_SECS` (5 days) when the engine's auditor approves it, and `DEFAULT_MAX_SKEW_SECS` (60 seconds) is the clock difference it tolerates. Every call to `init_validation_engine`, `deploy_validation_engine` or `set_validation_engine` after the first fails with `AlreadyInitialized` (`#6002`).
+
+### Finding the engine
+
+The engine's address derives from your contract's. Read it with your contract's `validation_engine()` view after deployment, or from the `ValidationEngineDeployed` event (`ValidationEngineAdopted` when an existing engine is reused): you need it to register your contract.
 
 ### Integration constraints
 
 #### Required
 
-- Call `set_validation_engine` once at construction (or an equivalent initializer).
+- Call `init_validation_engine` (or `deploy_validation_engine` / `set_validation_engine`) once at construction (or an equivalent initializer). To reuse an engine, deploy from its admin: it requires its authorization.
 - Pass explicit `sender`, `value`, and `data` into Trustline helpers — Soroban has no ambient call context for those fields.
 - Call `sender.require_auth()` (or the appropriate auth) in your contract **before** enforcing Trustline on that sender.
 
@@ -106,31 +152,35 @@ Pass a previously deployed VE contract id into `__constructor` / `set_validation
 
 ## From zero to a first protected call
 
-`require_trustline!` fails until Trustline has published a proof for that exact call. Five steps get you
+`require_trustline!` fails until Trustline has published a proof for that exact call. Four steps get you
 there:
 
-1. **Deploy your Validation Engine** from the TrustlineOracleVE WASM hash of your network, on the
+1. **Deploy your contract** with the TrustlineOracleVE WASM hash of your network, on the
    [Supported Blockchains](https://dev.trustline.id/implementation-list) page (also in the
    [`deployments.json`](https://github.com/TrustLine-id/stellar-validation-engine/blob/master/deployments.json)
-   of stellar-validation-engine):
+   of stellar-validation-engine). It deploys its own Validation Engine in the same transaction, with
+   `validation_engine_owner` as its admin (with the constructor of the example above):
 
    ```bash
-   stellar contract deploy --wasm-hash <VE_WASM_HASH> --network testnet --source-account <you> -- \
-     --admin <admin> --auto-validity-secs 1800 --manual-validity-secs 432000 --max-skew-secs 60
+   stellar contract deploy --wasm <your_contract.wasm> --network testnet --source-account <you> -- \
+     --validation-engine-wasm-hash '"<VE_WASM_HASH>"' --validation-engine-owner <you>
+   stellar contract invoke --id <CONTRACT_ID> --network testnet --source-account <you> -- validation_engine
    ```
 
-   A proof can be used for `auto_validity_secs` once published (`manual_validity_secs` when the
-   engine's auditor approves it), and `max_skew_secs` is the clock difference it tolerates. Hand the
-   admin over to a timelock or a multisig later: see
+   The Stellar CLI reads `Option` arguments as JSON: quote the value inside the shell quotes, as
+   above, and leave the argument out (or pass `null`) for `None`.
+
+   To protect an existing contract instead, deploy a Trustline Firewall in front of it, the same way.
+   To share an engine between contracts, deploy them from its admin, passing `--validation-engine
+   '"<VE_ID>"'`. Hand the admin over to a timelock or a multisig later, once the contracts that use the
+   engine are deployed: see
    [VE admin](https://github.com/TrustLine-id/stellar-validation-engine#ve-admin-admin).
-2. **Deploy your contract** with that engine's id (`set_validation_engine` in its constructor), or a
-   Trustline Firewall in front of an existing contract.
-3. **Register it** on the [Onboarding Portal](https://onboarding.trustline.id): its network, its
+2. **Register it** on the [Onboarding Portal](https://onboarding.trustline.id): its network, its
    contract id (with a Firewall, the firewall's), its Validation Engine, and the policies mapped to its
    protected functions.
-4. **Copy the client id** of your Onboarding Portal account: one for the account, whatever the number
+3. **Copy the client id** of your Onboarding Portal account: one for the account, whatever the number
    of dApps and contracts it registers.
-5. **In your frontend**, call `trustline.validate()` of the [WebSDK](https://github.com/TrustLine-id/websdk)
+4. **In your frontend**, call `trustline.validate()` of the [WebSDK](https://github.com/TrustLine-id/websdk)
    with that client id (`chainId` `'1'` on mainnet, `'2'` on testnet), right before the invocation.
    When the action is approved, it publishes the proof on chain. Then sign the invocation with the same
    sender, contract, amount, function and arguments.
@@ -219,14 +269,32 @@ require_trustline_adv_raw(
 
 Non-destructive queries. Return `true` if compliant, `false` otherwise.
 
-#### `set_validation_engine` / `validation_engine`
+#### `init_validation_engine` / `deploy_validation_engine` / `set_validation_engine` / `validation_engine`
 
 ```rust
-set_validation_engine(&env, &ve_address);
+init_validation_engine(&env, wasm_hash, engine, &owner); // deploys, or adopts `engine` if `Some`
+deploy_validation_engine(&env, &wasm_hash, &owner);       // deploys a new engine
+set_validation_engine(&env, &engine);                     // adopts an existing engine
 let ve = validation_engine(&env);
 ```
 
-Stores the VE address under instance key `VE`.
+Store the VE address under instance key `VE`, once. A deployed engine is checked and announced with
+`ValidationEngineDeployed`; an adopted one must be a Validation Engine (`#6001`
+otherwise), its admin must authorize the binding, and it is announced with `ValidationEngineAdopted`.
+See [Deploying a new Validation Engine instance](#deploying-a-new-validation-engine-instance) and
+[Using an existing Validation Engine instance](#using-an-existing-validation-engine-instance).
+
+##### Errors of the SDK
+
+These errors (`TrustlineError`) come from your own contract, so keep their codes free in it:
+
+| Code | Error | Meaning |
+|---|---|---|
+| 6001 | `InvalidValidationEngine` | The address is not a Validation Engine (an account, a missing contract, another contract), or neither an engine nor a WASM hash was given. |
+| 6002 | `AlreadyInitialized` | The contract already has its engine. |
+| 6003 | `ValidationEngineNotSet` | The contract has no engine: its constructor did not call `init_validation_engine`. |
+
+When a constructor fails, the network only reports `Error(Context, InvalidAction)`, whatever the contract's own error. To see it, add `-v` to `stellar contract deploy` and look for the code in the events (`"error":{"contract":6001}`).
 
 #### `intent_id`
 
@@ -276,6 +344,8 @@ Guarded native / SEP-41 transfers. See [`contracts/payment-forwarder`](contracts
 - `pay_native` — SAC transfer (typically native XLM) guarded by Trustline
 - `pay_tokens` — SEP-41 transfer guarded by Trustline
 
+Constructor: `(validation_engine_wasm_hash, validation_engine, validation_engine_owner)`, see [Basic contract integration](#basic-contract-integration).
+
 ### Trustline Firewall (access-controlled gateway)
 
 Protect a third-party contract **without** embedding Trustline in the target. See [`contracts/trustline-firewall`](contracts/trustline-firewall).
@@ -283,6 +353,8 @@ Protect a third-party contract **without** embedding Trustline in the target. Se
 1. Deploy the target with **admin/owner = Trustline Firewall** address
 2. Operate the target only through the firewall
 3. Firewall runs Trustline, then CPI-forwards to the target
+
+Constructor: `(target, validation_engine_wasm_hash, validation_engine, initial_owner, initial_operator, initial_public_forward)`. `initial_owner` is the admin of the firewall, and of the Validation Engine if a new one is deployed. The firewall is bound to its engine for good: a new engine is deployed with it, and an existing one is checked (see [Using an existing Validation Engine instance](#using-an-existing-validation-engine-instance)). `validation_engine()` returns it.
 
 When a protocol has several distinct roles, deploy **one firewall per role** — each with its own operators and Trustline validation — rather than a single shared forwarder for all roles. To give a role delays, cancellers or an escape hatch as well, give it to a [Trustline-protected timelock](#trustline-protected-timelock) instead of a firewall.
 
@@ -352,7 +424,7 @@ Recommended configuration for a Validation Engine whose admin is the timelock. T
 | `cancel_admin_transfer` | short, below the engine's admin transfer delay (3 days initially), or it comes too late | **no**: it only drops a pending transfer, and must be possible while the engine is paused, as accepting the transfer is |
 | `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
 
-Constructor: `(min_delay, default_delay, escape_delay, grace_period, proposers, executors, cancellers, configs, validation_engine)`, delays in ledgers (about 5 seconds each: 48 hours ≈ 34,560 ledgers, 7 days ≈ 120,960 ledgers, 30 days ≈ 518,400 ledgers); `min_delay ≤ default_delay ≤ escape_delay`, with a default delay of at least 1 day (17,280 ledgers). Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay.
+Constructor: `(min_delay, default_delay, escape_delay, grace_period, proposers, executors, cancellers, configs, validation_engine_wasm_hash, validation_engine, validation_engine_owner)`, delays in ledgers (about 5 seconds each: 48 hours ≈ 34,560 ledgers, 7 days ≈ 120,960 ledgers, 30 days ≈ 518,400 ledgers); `min_delay ≤ default_delay ≤ escape_delay`, with a default delay of at least 1 day (17,280 ledgers). Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay. To share the engine of the contracts it administers, pass it as `validation_engine` and deploy the timelock from the engine's admin, together with those contracts and before the admin moves to the timelock (see [Using an existing Validation Engine instance](#using-an-existing-validation-engine-instance)).
 
 The timelock is its own admin, for good. Its settings (`set_operation_config`, `clear_operation_config`, `set_default_delay`, `set_escape_delay`, `set_grace_period`, `update_delay`) need its own authorization, so only a ready operation can change them. Its admin cannot be transferred, renounced or replaced per role (`transfer_admin_role`, `renounce_admin` and `set_role_admin` fail with `#5006`), so roles too change only through scheduled operations (`grant_role`, `revoke_role`). Otherwise one operation on the default delay could hand the admin to an outside account, which could then change roles at once, for example remove every canceller.
 
@@ -388,7 +460,7 @@ stellar contract build
 
 Requires the [Stellar CLI](https://developers.stellar.org/docs/tools/cli).
 
-This repo is **self-contained**: runtime dependencies are `soroban-sdk` and the local `trustline-sdk` crate only, plus the OpenZeppelin `stellar-access` / `stellar-governance` / `stellar-macros` 0.8 crates for the timelock. Example contracts (`payment-forwarder`, `trustline-firewall`, `trustlined-timelock`) are templates — deploy a Validation Engine from [stellar-validation-engine](https://github.com/TrustLine-id/stellar-validation-engine) separately. End-to-end tests (oracle `add_tx` → guarded invoke) live in that repo.
+This repo is **self-contained**: runtime dependencies are `soroban-sdk` and the local `trustline-sdk` crate only, plus the OpenZeppelin `stellar-access` / `stellar-governance` / `stellar-macros` 0.8 crates for the timelock. Example contracts (`payment-forwarder`, `trustline-firewall`, `trustlined-timelock`) are templates: each deploys its own Validation Engine from the published WASM hash, or reuses an existing one. End-to-end tests (oracle `add_tx` → guarded invoke) live in that repo.
 
 ## Publishing
 
@@ -406,7 +478,7 @@ Release history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Security Considerations
 
-- Deploy the Validation Engine instance separately; configure its address in your `__constructor`
+- Bind your contract to its Validation Engine in your `__constructor` with `init_validation_engine`: a new engine from the published WASM hash, or an existing one, checked and authorized by its admin
 - Always `require_auth` on the business `sender` before calling Trustline helpers
 - Include recipients / tokens in `require_trustline_addrs!` when they matter to policy or sanctions
 - Keep `data` canonical and stable for a given protected method — it is part of the intent id

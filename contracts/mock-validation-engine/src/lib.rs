@@ -14,6 +14,7 @@ pub struct MockValidationEngine;
 #[derive(Clone)]
 enum DataKey {
     ShouldPass,
+    Admin,
 }
 
 #[contractimpl]
@@ -22,6 +23,22 @@ impl MockValidationEngine {
         env.storage()
             .instance()
             .set(&DataKey::ShouldPass, &should_pass);
+    }
+
+    /// The engine's admin: the one set by `set_admin`, or the mock itself.
+    pub fn admin(env: Env) -> Address {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.current_contract_address())
+    }
+
+    pub fn set_admin(env: Env, admin: Address) {
+        env.storage().instance().set(&DataKey::Admin, &admin);
+    }
+
+    pub fn trustline_oracle_enabled(_env: Env) -> bool {
+        true
     }
 
     pub fn set_should_pass(env: Env, should_pass: bool) {

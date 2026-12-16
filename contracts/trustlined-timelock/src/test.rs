@@ -120,7 +120,9 @@ fn setup_with(
             },
             vec![&e, canceller.clone()],
             configs(&e, &target_id),
-            engine_id.clone(),
+            None::<BytesN<32>>,
+            Some(engine_id.clone()),
+            Address::generate(&e),
         ),
     );
     Setup {
@@ -602,7 +604,9 @@ fn the_timelock_cannot_be_configured_for_itself() {
             Vec::<Address>::new(&e),
             Vec::<Address>::new(&e),
             configs,
-            engine,
+            None::<BytesN<32>>,
+            Some(engine),
+            Address::generate(&e),
         ),
     );
 }
@@ -807,7 +811,9 @@ fn deploy_with_delays(e: &Env, min: u32, default: u32, escape: u32, grace: u32) 
                 Vec::<Address>::new(e),
                 Vec::<Address>::new(e),
                 Vec::<OperationConfig>::new(e),
-                engine.clone(),
+                None::<BytesN<32>>,
+                Some(engine.clone()),
+                Address::generate(e),
             ),
         )
     }))

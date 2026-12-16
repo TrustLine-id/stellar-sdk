@@ -16,8 +16,10 @@
 //! no catch-all fallback. Configure the target so privileged entrypoints
 //! require this firewall address (e.g. `admin = firewall`).
 
-use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, Symbol, Val, Vec};
-use trustline_sdk::{require_trustline, set_validation_engine};
+use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env, Symbol, Val, Vec};
+use trustline_sdk::{
+    init_validation_engine, require_trustline, validation_engine as read_validation_engine,
+};
 
 mod events;
 use events::{
@@ -41,17 +43,30 @@ enum DataKey {
 impl TrustlineFirewall {
     /// Deploy the firewall in front of `target`.
     ///
-    /// Pass the already deployed Validation Engine instance address. `initial_owner` must not be a
-    /// timelock (see above).
+    /// * `target` - Contract to protect; all calls are forwarded here.
+    /// * `validation_engine_wasm_hash` - Validation Engine WASM hash (used if `validation_engine` is
+    ///   `None` to deploy a new engine).
+    /// * `validation_engine` - Existing Validation Engine; if `Some`, used directly (deploy from its
+    ///   admin).
+    /// * `initial_owner` - Admin of the firewall, and of the Validation Engine if a new one is deployed;
+    ///   not a timelock (see above).
+    /// * `initial_operator` - Optional first operator.
+    /// * `initial_public_forward` - Initial value for `public_forward`.
     pub fn __constructor(
         env: Env,
         target: Address,
-        validation_engine: Address,
+        validation_engine_wasm_hash: Option<BytesN<32>>,
+        validation_engine: Option<Address>,
         initial_owner: Address,
         initial_operator: Option<Address>,
         initial_public_forward: bool,
     ) {
-        set_validation_engine(&env, &validation_engine);
+        init_validation_engine(
+            &env,
+            validation_engine_wasm_hash,
+            validation_engine,
+            &initial_owner,
+        );
         env.storage().instance().set(&DataKey::Target, &target);
         env.storage()
             .instance()
@@ -63,6 +78,11 @@ impl TrustlineFirewall {
             Self::set_operator_flag(&env, &operator, true);
         }
         bump_instance(&env);
+    }
+
+    /// The Validation Engine checking every call, deployed or adopted at construction.
+    pub fn validation_engine(env: Env) -> Address {
+        read_validation_engine(&env)
     }
 
     /// Protected contract address.
