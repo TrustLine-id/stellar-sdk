@@ -4,9 +4,10 @@ use mock_validation_engine::{MockValidationEngine, MockValidationEngineClient};
 use soroban_sdk::{
     auth::{Context, ContractContext},
     contract, contractimpl, contracttype,
-    testutils::{Address as _, BytesN as _, Ledger},
+    testutils::{Address as _, BytesN as _, Ledger, MockAuth, MockAuthInvoke},
     vec, Address, BytesN, Env, Error, IntoVal, Symbol, Val, Vec,
 };
+use stellar_access::access_control::AccessControlStorageKey;
 use stellar_governance::timelock::{OperationState, TimelockError};
 
 use crate::{
@@ -101,7 +102,6 @@ fn setup(configs: impl Fn(&Env, &Address) -> Vec<OperationConfig>) -> Setup {
             vec![&e, proposer.clone()],
             vec![&e, executor.clone()],
             vec![&e, canceller.clone()],
-            None::<Address>,
             configs(&e, &target_id),
             engine_id.clone(),
         ),
@@ -283,7 +283,6 @@ fn the_timelock_cannot_be_configured_for_itself() {
             Vec::<Address>::new(&e),
             Vec::<Address>::new(&e),
             Vec::<Address>::new(&e),
-            None::<Address>,
             configs,
             engine,
         ),
@@ -473,7 +472,6 @@ fn default_delay_and_floor_stay_ordered() {
                 Vec::<Address>::new(&e),
                 Vec::<Address>::new(&e),
                 Vec::<Address>::new(&e),
-                None::<Address>,
                 Vec::<OperationConfig>::new(&e),
                 engine.clone(),
             ),
@@ -494,7 +492,6 @@ fn deploy_with_delays(e: &Env, default: u32, escape: u32) -> bool {
                 Vec::<Address>::new(e),
                 Vec::<Address>::new(e),
                 Vec::<Address>::new(e),
-                None::<Address>,
                 Vec::<OperationConfig>::new(e),
                 engine.clone(),
             ),
@@ -513,11 +510,15 @@ fn escape_delay_stays_at_least_the_default_delay() {
     assert_eq!(s.timelock.get_escape_delay(), ESCAPE);
     assert_eq!(
         s.timelock.try_set_default_delay(&(ESCAPE + 1)),
-        Err(Ok(contract_error(TrustlinedTimelockError::InvalidEscapeDelay)))
+        Err(Ok(contract_error(
+            TrustlinedTimelockError::InvalidEscapeDelay
+        )))
     );
     assert_eq!(
         s.timelock.try_set_escape_delay(&(DEFAULT - 1)),
-        Err(Ok(contract_error(TrustlinedTimelockError::InvalidEscapeDelay)))
+        Err(Ok(contract_error(
+            TrustlinedTimelockError::InvalidEscapeDelay
+        )))
     );
     s.timelock.set_escape_delay(&DEFAULT);
     assert_eq!(s.timelock.get_escape_delay(), DEFAULT);
@@ -537,7 +538,15 @@ fn the_escape_delay_schedules_without_a_proof() {
     s.engine.set_should_pass(&false);
     assert!(s
         .timelock
-        .try_schedule(&t, &f, &args, &zero(e), &zero(e), &(ESCAPE - 1), &s.proposer)
+        .try_schedule(
+            &t,
+            &f,
+            &args,
+            &zero(e),
+            &zero(e),
+            &(ESCAPE - 1),
+            &s.proposer
+        )
         .is_err());
     s.timelock
         .schedule(&t, &f, &args, &zero(e), &zero(e), &ESCAPE, &s.proposer);
@@ -550,7 +559,15 @@ fn the_escape_delay_schedules_without_a_proof() {
     let stranger = Address::generate(e);
     assert!(s
         .timelock
-        .try_schedule(&t, &f, &args, &zero(e), &BytesN::random(e), &ESCAPE, &stranger)
+        .try_schedule(
+            &t,
+            &f,
+            &args,
+            &zero(e),
+            &BytesN::random(e),
+            &ESCAPE,
+            &stranger
+        )
         .is_err());
 }
 
@@ -601,8 +618,15 @@ fn a_configured_delay_above_the_escape_delay_still_applies() {
             .try_schedule(&t, &f, &args, &zero(e), &zero(e), &ESCAPE, &s.proposer),
         Err(Ok(contract_error(TrustlinedTimelockError::DelayTooShort)))
     );
-    s.timelock
-        .schedule(&t, &f, &args, &zero(e), &zero(e), &(2 * ESCAPE), &s.proposer);
+    s.timelock.schedule(
+        &t,
+        &f,
+        &args,
+        &zero(e),
+        &zero(e),
+        &(2 * ESCAPE),
+        &s.proposer,
+    );
 }
 
 #[test]
@@ -620,8 +644,15 @@ fn the_timelock_itself_can_be_changed_on_the_escape_delay() {
         sym(e, "proposer").into_val(e),
         self_.into_val(e),
     ];
-    s.timelock
-        .schedule(&self_, &grant, &args, &zero(e), &zero(e), &ESCAPE, &s.proposer);
+    s.timelock.schedule(
+        &self_,
+        &grant,
+        &args,
+        &zero(e),
+        &zero(e),
+        &ESCAPE,
+        &s.proposer,
+    );
 
     // Shortening the escape delay needs at least the escape delay
     let f = sym(e, "set_escape_delay");
@@ -635,8 +666,126 @@ fn the_timelock_itself_can_be_changed_on_the_escape_delay() {
     );
     s.engine.set_should_pass(&true);
     assert_eq!(
-        s.timelock
-            .try_schedule(&self_, &f, &shorter, &zero(e), &zero(e), &DEFAULT, &s.proposer),
+        s.timelock.try_schedule(
+            &self_,
+            &f,
+            &shorter,
+            &zero(e),
+            &zero(e),
+            &DEFAULT,
+            &s.proposer
+        ),
         Err(Ok(contract_error(TrustlinedTimelockError::DelayTooShort)))
     );
+}
+
+#[test]
+fn the_settings_need_the_timelocks_own_authorization() {
+    let s = setup(no_configs);
+    let e = &s.e;
+    let self_ = s.timelock.address.clone();
+    let t = s.target.address.clone();
+
+    // Whatever authorizes them, it is the timelock, i.e. a ready operation (see `__check_auth`)
+    s.timelock
+        .set_operation_config(&t, &sym(e, "set_value"), &SHORT, &false);
+    assert_eq!(e.auths()[0].0, self_);
+    s.timelock.clear_operation_config(&t, &sym(e, "set_value"));
+    assert_eq!(e.auths()[0].0, self_);
+    s.timelock.set_default_delay(&50);
+    assert_eq!(e.auths()[0].0, self_);
+    s.timelock.set_escape_delay(&ESCAPE);
+    assert_eq!(e.auths()[0].0, self_);
+    s.timelock.update_delay(&MIN, &s.proposer);
+    assert_eq!(e.auths()[0].0, self_);
+
+    // Even an outside account holding the admin could not change them: a transfer of the admin
+    // (refused, see below) would not shorten any delay
+    let outsider = Address::generate(e);
+    e.as_contract(&self_, || {
+        e.storage()
+            .instance()
+            .set(&AccessControlStorageKey::Admin, &outsider)
+    });
+    assert_eq!(s.timelock.get_admin(), Some(outsider.clone()));
+    let f = sym(e, "set_value");
+    let calls: [(&str, Vec<Val>); 5] = [
+        (
+            "set_operation_config",
+            vec![
+                e,
+                t.into_val(e),
+                f.into_val(e),
+                MIN.into_val(e),
+                false.into_val(e),
+            ],
+        ),
+        (
+            "clear_operation_config",
+            vec![e, t.into_val(e), f.into_val(e)],
+        ),
+        ("set_default_delay", vec![e, MIN.into_val(e)]),
+        ("set_escape_delay", vec![e, DEFAULT.into_val(e)]),
+        (
+            "update_delay",
+            vec![e, 0u32.into_val(e), outsider.into_val(e)],
+        ),
+    ];
+    for (fn_name, args) in calls {
+        e.mock_auths(&[MockAuth {
+            address: &outsider,
+            invoke: &MockAuthInvoke {
+                contract: &self_,
+                fn_name,
+                args: args.clone(),
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(
+            e.try_invoke_contract::<(), Error>(&self_, &sym(e, fn_name), args)
+                .is_err(),
+            "{fn_name}"
+        );
+    }
+    assert_eq!(s.timelock.get_default_delay(), 50);
+    assert_eq!(s.timelock.get_escape_delay(), ESCAPE);
+}
+
+#[test]
+fn the_admin_stays_the_timelock() {
+    let s = setup(no_configs);
+    let e = &s.e;
+    let self_ = s.timelock.address.clone();
+    let outsider = Address::generate(e);
+    let locked = Err(Ok(contract_error(TrustlinedTimelockError::AdminLocked)));
+    assert_eq!(s.timelock.get_admin(), Some(self_.clone()));
+
+    // A transfer can be scheduled on the default delay, but never runs: otherwise the new admin
+    // would grant roles at once
+    let live_until = e.ledger().sequence() + DEFAULT + 1_000;
+    let args = vec![e, outsider.into_val(e), live_until.into_val(e)];
+    s.timelock.schedule(
+        &self_,
+        &sym(e, "transfer_admin_role"),
+        &args,
+        &zero(e),
+        &zero(e),
+        &DEFAULT,
+        &s.proposer,
+    );
+    advance(e, DEFAULT);
+    assert_eq!(
+        s.timelock.try_transfer_admin_role(&outsider, &live_until),
+        locked
+    );
+
+    // Nor can the admin be renounced (the timelock would freeze its roles) or replaced per role
+    assert_eq!(s.timelock.try_renounce_admin(), locked);
+    assert_eq!(
+        s.timelock
+            .try_set_role_admin(&sym(e, "proposer"), &sym(e, "canceller")),
+        locked
+    );
+    assert_eq!(s.timelock.get_admin(), Some(self_));
+    assert_eq!(s.timelock.get_role_admin(&sym(e, "proposer")), None);
 }

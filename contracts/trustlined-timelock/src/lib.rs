@@ -33,13 +33,17 @@
 //!   be shortened faster than it runs; changing the escape delay needs at least the escape delay.
 //! - A delay chosen for an operation always applies, even above the escape delay.
 //! - `cancel` and `execute` never need a Trustline proof.
-//! - Deploy it with `admin = None`, so that the timelock administers itself.
+//! - The timelock is its own admin, for good. Its settings (`set_operation_config`,
+//!   `clear_operation_config`, `set_default_delay`, `set_escape_delay`, `update_delay`) need its own
+//!   authorization, so only a ready operation can change them. Its admin cannot be transferred,
+//!   renounced or replaced per role (`transfer_admin_role`, `renounce_admin` and `set_role_admin`
+//!   fail), so roles too change only through scheduled operations.
 //!
 //! # Self-administration
 //!
 //! Soroban does not let a contract call itself, so an operation on the timelock is scheduled as usual
-//! and then executed by calling the admin function directly (`set_operation_config`, `grant_role`,
-//! ...): the admin is the timelock, and its `__check_auth` accepts the call only if the matching
+//! and then executed by calling the function directly (`set_operation_config`, `grant_role`, ...)
+//! with the timelock's authorization: its `__check_auth` accepts the call only if the matching
 //! operation is ready, marking it as done (see OpenZeppelin's `timelock-controller` example).
 
 use soroban_sdk::{
@@ -55,7 +59,7 @@ use stellar_governance::timelock::{
     cancel_operation, execute_operation, get_min_delay, schedule_operation, set_execute_operation,
     set_min_delay, Operation, OperationState, Timelock, TimelockError,
 };
-use stellar_macros::{only_admin, only_role};
+use stellar_macros::only_role;
 use trustline_sdk::{
     require_trustline, set_validation_engine, validation_engine as read_validation_engine,
 };
@@ -81,6 +85,9 @@ pub enum TrustlinedTimelockError {
     InvalidConfigArgs = 5004,
     /// The escape delay is below the default delay, or the default delay above the escape delay.
     InvalidEscapeDelay = 5005,
+    /// The timelock is its own admin for good: its admin cannot be transferred, renounced or
+    /// replaced per role.
+    AdminLocked = 5006,
 }
 
 /// Delay and Trustline requirement of one operation (target + function name), as passed to the
@@ -221,7 +228,6 @@ impl TrustlinedTimelock {
     /// * `executors` - Accounts allowed to execute ready operations (none: anyone can).
     /// * `cancellers` - Accounts allowed to cancel only, besides the proposers: e.g. a multisig that can
     ///   veto any operation during its delay.
-    /// * `admin` - Optional external admin; should be `None` (the timelock administers itself).
     /// * `configs` - Initial per-operation configurations (e.g. `unpause` on the Validation Engine).
     /// * `validation_engine` - Validation Engine checking the proposals.
     #[allow(clippy::too_many_arguments)]
@@ -233,11 +239,11 @@ impl TrustlinedTimelock {
         proposers: Vec<Address>,
         executors: Vec<Address>,
         cancellers: Vec<Address>,
-        admin: Option<Address>,
         configs: Vec<OperationConfig>,
         validation_engine: Address,
     ) {
-        let admin_addr = admin.unwrap_or_else(|| e.current_contract_address());
+        // The timelock administers itself, for good (see `AccessControl` below)
+        let admin_addr = e.current_contract_address();
         set_admin(e, &admin_addr);
         for proposer in proposers.iter() {
             grant_role_no_auth(e, &proposer, &PROPOSER_ROLE, &admin_addr);
@@ -324,7 +330,6 @@ impl TrustlinedTimelock {
 
     /// Sets the delay and Trustline requirement of `function` on `target`. Only through the timelock;
     /// operations on the timelock itself cannot be configured.
-    #[only_admin]
     pub fn set_operation_config(
         e: &Env,
         target: Address,
@@ -332,14 +337,15 @@ impl TrustlinedTimelock {
         delay: u32,
         trustline_required: bool,
     ) {
+        only_self(e);
         set_config(e, &target, &function, delay, trustline_required);
         bump_instance(e);
     }
 
     /// Puts `function` on `target` back to the defaults (default delay, Trustline required). Only
     /// through the timelock.
-    #[only_admin]
     pub fn clear_operation_config(e: &Env, target: Address, function: Symbol) {
+        only_self(e);
         e.storage()
             .instance()
             .remove(&DataKey::Config(target.clone(), function.clone()));
@@ -349,8 +355,8 @@ impl TrustlinedTimelock {
 
     /// Sets the delay of unconfigured operations and of operations on the timelock itself. Only
     /// through the timelock; at least `get_min_delay`, at most `get_escape_delay`.
-    #[only_admin]
     pub fn set_default_delay(e: &Env, new_delay: u32) {
+        only_self(e);
         if new_delay < get_min_delay(e) {
             panic_with_error!(e, TrustlinedTimelockError::InvalidDefaultDelay);
         }
@@ -370,8 +376,8 @@ impl TrustlinedTimelock {
 
     /// Sets the delay from which scheduling needs no Trustline proof. Only through the timelock, with
     /// at least the current escape delay; at least `get_default_delay`.
-    #[only_admin]
     pub fn set_escape_delay(e: &Env, new_delay: u32) {
+        only_self(e);
         if new_delay < default_delay(e) {
             panic_with_error!(e, TrustlinedTimelockError::InvalidEscapeDelay);
         }
@@ -457,9 +463,9 @@ impl Timelock for TrustlinedTimelock {
         cancel_operation(e, &operation_id);
     }
 
-    /// The floor cannot exceed the default delay.
-    #[only_admin]
+    /// Only through the timelock; the floor cannot exceed the default delay.
     fn update_delay(e: &Env, new_delay: u32, _operator: Address) {
+        only_self(e);
         if new_delay > default_delay(e) {
             panic_with_error!(e, TrustlinedTimelockError::InvalidDefaultDelay);
         }
@@ -467,8 +473,29 @@ impl Timelock for TrustlinedTimelock {
     }
 }
 
+/// Roles change through scheduled operations (`grant_role`, `revoke_role`, with the timelock's
+/// authorization). The admin itself stays the timelock: otherwise one operation on the default delay
+/// would hand roles, or the admin, to an account that then acts without any delay.
 #[contractimpl(contracttrait)]
-impl AccessControl for TrustlinedTimelock {}
+impl AccessControl for TrustlinedTimelock {
+    fn transfer_admin_role(e: &Env, _new_admin: Address, _live_until_ledger: u32) {
+        panic_with_error!(e, TrustlinedTimelockError::AdminLocked)
+    }
+
+    fn set_role_admin(e: &Env, _role: Symbol, _admin_role: Symbol) {
+        panic_with_error!(e, TrustlinedTimelockError::AdminLocked)
+    }
+
+    fn renounce_admin(e: &Env) {
+        panic_with_error!(e, TrustlinedTimelockError::AdminLocked)
+    }
+}
+
+/// The settings need the timelock's own authorization, not the admin's: its `__check_auth` accepts
+/// the call only if the matching operation is ready.
+fn only_self(e: &Env) {
+    e.current_contract_address().require_auth();
+}
 
 fn default_delay(e: &Env) -> u32 {
     e.storage().instance().get(&DataKey::DefaultDelay).unwrap()

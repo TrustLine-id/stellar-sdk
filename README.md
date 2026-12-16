@@ -328,7 +328,7 @@ Each operation, identified by its target contract and function name, has a delay
 | Configured (`set_operation_config`) | its own delay, at least `get_min_delay()` | as configured |
 | On the timelock itself (roles, delays, configuration) | at least `get_default_delay()`, and at least the current delay of the operation being reconfigured (of the escape delay, for `set_escape_delay`) | required, not configurable |
 | Any operation scheduled with at least `get_escape_delay()` | as above | **not required** (escape hatch, see below) |
-| `cancel` (cancellers), `execute` (executors, or anyone if there are none) | — | never |
+| `cancel` (proposers, cancellers), `execute` (executors, or anyone if there are none) | — | never |
 
 Initial configurations are passed to the constructor. After that, they change only through the timelock.
 
@@ -342,9 +342,11 @@ Recommended configuration for a Validation Engine whose admin is the timelock. T
 | `accept_admin_transfer` | default | **no**: it only completes a transfer the current admin started |
 | `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
 
-Constructor: `(min_delay, default_delay, escape_delay, proposers, executors, cancellers, admin, configs, validation_engine)`, delays in ledgers (about 5 seconds each: 48 hours ≈ 34,560 ledgers, 7 days ≈ 120,960 ledgers); `min_delay ≤ default_delay ≤ escape_delay`. Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay. Pass `admin = None` so that the timelock administers itself.
+Constructor: `(min_delay, default_delay, escape_delay, proposers, executors, cancellers, configs, validation_engine)`, delays in ledgers (about 5 seconds each: 48 hours ≈ 34,560 ledgers, 7 days ≈ 120,960 ledgers); `min_delay ≤ default_delay ≤ escape_delay`. Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay.
 
-Soroban does not let a contract call itself. An operation on the timelock itself is therefore scheduled as usual, and once ready it is executed by calling the admin function directly (`set_operation_config`, `grant_role`, …) with the timelock's authorization, as in OpenZeppelin's `timelock-controller` example. The timelock's `__check_auth` accepts the call only if the matching operation is ready, and marks it as done.
+The timelock is its own admin, for good. Its settings (`set_operation_config`, `clear_operation_config`, `set_default_delay`, `set_escape_delay`, `update_delay`) need its own authorization, so only a ready operation can change them. Its admin cannot be transferred, renounced or replaced per role (`transfer_admin_role`, `renounce_admin` and `set_role_admin` fail with `#5006`), so roles too change only through scheduled operations (`grant_role`, `revoke_role`). Otherwise one operation on the default delay could hand the admin to an outside account, which could then change roles at once, for example remove every canceller.
+
+Soroban does not let a contract call itself. An operation on the timelock itself is therefore scheduled as usual, and once ready it is executed by calling the function directly (`set_operation_config`, `grant_role`, …) with the timelock's authorization, as in OpenZeppelin's `timelock-controller` example. The timelock's `__check_auth` accepts the call only if the matching operation is ready, and marks it as done.
 
 #### Escape hatch
 

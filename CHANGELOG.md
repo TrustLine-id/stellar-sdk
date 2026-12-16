@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still repair the Validation Engine it relies on. Besides the proposers, `cancellers` passed to
   the constructor can veto any operation. No change to the `trustline-sdk` crate.
 
+### Security
+
+- `trustlined-timelock` is its own admin, for good. Its settings (`set_operation_config`,
+  `clear_operation_config`, `set_default_delay`, `set_escape_delay`, `update_delay`) now need the
+  timelock's own authorization instead of the admin's, and `transfer_admin_role`, `renounce_admin`
+  and `set_role_admin` fail (`AdminLocked`, `#5006`). Before, one operation on the default delay
+  could hand the admin to an outside account, which could then shorten every other delay at once.
+  The constructor no longer takes an `admin`.
+
 ### Documentation
 
 - README: from zero to a first protected call. Deploy a Validation Engine from the published WASM
