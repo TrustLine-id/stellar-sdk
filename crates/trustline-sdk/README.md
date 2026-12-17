@@ -8,7 +8,7 @@ A Rust / Soroban SDK for protecting Stellar smart contracts from unauthorized ac
 
 ```toml
 [dependencies]
-trustline-sdk = "0.3"
+trustline-sdk = "0.4"
 soroban-sdk = "28"
 ```
 
