@@ -349,6 +349,7 @@ Recommended configuration for a Validation Engine whose admin is the timelock. T
 | `grant_pauser`, `rollback_admin_transfer_delay` | the default delay | yes |
 | `revoke_pauser` | the default delay | **no**: it must be possible while the engine is paused (see [Incident response](#incident-response)) |
 | `accept_admin_transfer` | the default delay | **no**: it only completes a transfer the current admin started |
+| `cancel_admin_transfer` | short, below the engine's admin transfer delay (3 days initially), or it comes too late | **no**: it only drops a pending transfer, and must be possible while the engine is paused, as accepting the transfer is |
 | `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
 
 Constructor: `(min_delay, default_delay, escape_delay, grace_period, proposers, executors, cancellers, configs, validation_engine)`, delays in ledgers (about 5 seconds each: 48 hours ≈ 34,560 ledgers, 7 days ≈ 120,960 ledgers, 30 days ≈ 518,400 ledgers); `min_delay ≤ default_delay ≤ escape_delay`, with a default delay of at least 1 day (17,280 ledgers). Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay.
