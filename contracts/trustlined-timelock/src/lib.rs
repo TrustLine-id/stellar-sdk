@@ -30,6 +30,10 @@
 //! - `execute_now` runs an operation configured with a zero delay right away, without scheduling it
 //!   (when `get_min_delay` is zero too), so that the timelock can also stand in front of roles that act
 //!   at once, as a Trustline firewall does.
+//! - `get_grace_period` (at least 7 days, e.g. 30 days): a ready operation that is not executed within
+//!   this time expires, so that a forgotten one cannot be executed much later. It is then as if it had
+//!   never been scheduled. The expiration is set when the operation is scheduled: changing the grace
+//!   period neither revives an expired operation nor shortens a scheduled one.
 //!
 //! # Safety rules
 //!
@@ -40,8 +44,8 @@
 //! - A delay chosen for an operation always applies, even above the escape delay.
 //! - `cancel` and `execute` never need a Trustline proof.
 //! - The timelock is its own admin, for good. Its settings (`set_operation_config`,
-//!   `clear_operation_config`, `set_default_delay`, `set_escape_delay`, `update_delay`) need its own
-//!   authorization, so only a ready operation can change them. Its admin cannot be transferred,
+//!   `clear_operation_config`, `set_default_delay`, `set_escape_delay`, `set_grace_period`,
+//!   `update_delay`) need its own authorization, so only a ready operation can change them. Its admin cannot be transferred,
 //!   renounced or replaced per role (`transfer_admin_role`, `renounce_admin` and `set_role_admin`
 //!   fail), so roles too change only through scheduled operations.
 //!
@@ -62,8 +66,9 @@ use stellar_access::access_control::{
     ensure_role, get_role_member_count, grant_role_no_auth, set_admin, AccessControl,
 };
 use stellar_governance::timelock::{
-    cancel_operation, execute_operation, get_min_delay, schedule_operation, set_execute_operation,
-    set_min_delay, Operation, OperationState, Timelock, TimelockError,
+    cancel_operation, execute_operation, get_min_delay, get_operation_ledger, get_operation_state,
+    hash_operation, is_operation_pending, schedule_operation, set_execute_operation, set_min_delay,
+    Operation, OperationState, Timelock, TimelockError, TimelockStorageKey,
 };
 use stellar_macros::only_role;
 use trustline_sdk::{
@@ -73,6 +78,10 @@ use trustline_sdk::{
 const PROPOSER_ROLE: Symbol = symbol_short!("proposer");
 const EXECUTOR_ROLE: Symbol = symbol_short!("executor");
 const CANCELLER_ROLE: Symbol = symbol_short!("canceller");
+
+/// Shortest grace period, in ledgers (about 7 days): below, operations could expire before anyone
+/// executes them, including the one that would lengthen it.
+pub const MIN_GRACE_PERIOD: u32 = 120_960;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -99,6 +108,8 @@ pub enum TrustlinedTimelockError {
     OperationNotImmediate = 5007,
     /// The operation is neither configured nor on the timelock itself: the timelock does not allow it.
     OperationNotConfigured = 5008,
+    /// The grace period is below `MIN_GRACE_PERIOD`.
+    InvalidGracePeriod = 5009,
 }
 
 /// Delay and Trustline requirement of one operation (target + function name), as passed to the
@@ -136,6 +147,10 @@ pub struct OperationMeta {
 enum DataKey {
     DefaultDelay,
     EscapeDelay,
+    GracePeriod,
+    /// Last ledger at which a scheduled operation can be executed, in persistent storage as the
+    /// operation itself.
+    Expiration(BytesN<32>),
     /// Per-operation configuration, in instance storage (a handful of entries, kept alive with the
     /// contract).
     Config(Address, Symbol),
@@ -165,6 +180,12 @@ pub struct DefaultDelayChanged {
 pub struct EscapeDelayChanged {
     pub old_delay: u32,
     pub new_delay: u32,
+}
+
+#[contractevent(topics = ["tl_lock", "grace"], data_format = "vec")]
+pub struct GracePeriodChanged {
+    pub old_period: u32,
+    pub new_period: u32,
 }
 
 #[contractevent(topics = ["tl_lock", "exec_now"], data_format = "vec")]
@@ -225,6 +246,7 @@ impl CustomAccountInterface for TrustlinedTimelock {
                         predecessor: meta.predecessor,
                         salt: meta.salt,
                     };
+                    drop_if_expired(&e, &hash_operation(&e, &op));
                     set_execute_operation(&e, &op);
                 }
                 _ => panic_with_error!(&e, TimelockError::Unauthorized),
@@ -240,6 +262,8 @@ impl TrustlinedTimelock {
     /// * `default_delay` - Delay of operations on the timelock itself; at least `min_delay`.
     /// * `escape_delay` - From this delay on, scheduling needs no Trustline proof; at least
     ///   `default_delay` (e.g. 7 days, about 120,960 ledgers).
+    /// * `grace_period` - Time a ready operation can still be executed before it expires; at least
+    ///   `MIN_GRACE_PERIOD` (e.g. 30 days, about 518,400 ledgers).
     /// * `proposers` - Accounts allowed to schedule (and cancel); they must be able to authenticate
     ///   with Trustline.
     /// * `executors` - Accounts allowed to execute ready operations (none: anyone can).
@@ -254,6 +278,7 @@ impl TrustlinedTimelock {
         min_delay: u32,
         default_delay: u32,
         escape_delay: u32,
+        grace_period: u32,
         proposers: Vec<Address>,
         executors: Vec<Address>,
         cancellers: Vec<Address>,
@@ -297,6 +322,7 @@ impl TrustlinedTimelock {
             new_delay: escape_delay,
         }
         .publish(e);
+        store_grace_period(e, 0, grace_period);
         for config in configs.iter() {
             set_config(
                 e,
@@ -322,6 +348,21 @@ impl TrustlinedTimelock {
     /// Delay from which an operation can be scheduled without a Trustline proof.
     pub fn get_escape_delay(e: &Env) -> u32 {
         escape_delay(e)
+    }
+
+    /// Time a ready operation can still be executed before it expires, in ledgers, for the operations
+    /// scheduled from now on (see `get_expiration` for one already scheduled).
+    pub fn get_grace_period(e: &Env) -> u32 {
+        grace_period(e)
+    }
+
+    /// Last ledger at which a scheduled operation can be executed; 0 if it is not pending.
+    pub fn get_expiration(e: &Env, operation_id: BytesN<32>) -> u32 {
+        if is_operation_pending(e, &operation_id) && !is_expired(e, &operation_id) {
+            expiration(e, &operation_id)
+        } else {
+            0
+        }
     }
 
     /// Configuration of `function` on `target`, or `None` when the operation is not allowed.
@@ -412,6 +453,14 @@ impl TrustlinedTimelock {
         bump_instance(e);
     }
 
+    /// Sets the grace period of the operations scheduled from now on. Only through the timelock; at
+    /// least `MIN_GRACE_PERIOD`.
+    pub fn set_grace_period(e: &Env, new_period: u32) {
+        only_self(e);
+        store_grace_period(e, grace_period(e), new_period);
+        bump_instance(e);
+    }
+
     /// Runs `function(args)` on `target` right away, without scheduling it, if the operation is
     /// configured with a zero delay and `get_min_delay` is zero: the same as scheduling it with a zero
     /// delay and executing it at once, in one call. Returns the call's return value.
@@ -452,6 +501,16 @@ impl TrustlinedTimelock {
 
 #[contractimpl(contracttrait)]
 impl Timelock for TrustlinedTimelock {
+    /// An expired operation is `Unset`: it can no longer be executed, and the same operation can be
+    /// scheduled again, with its full delay. `get_operation_ledger` still returns the ledger at which it
+    /// was ready.
+    fn get_operation_state(e: &Env, operation_id: BytesN<32>) -> OperationState {
+        if is_expired(e, &operation_id) {
+            return OperationState::Unset;
+        }
+        get_operation_state(e, &operation_id)
+    }
+
     /// Also requires `delay` to cover the operation's delay, and a Trustline proof for the proposer
     /// unless the operation is configured without one or `delay` reaches the escape delay.
     #[allow(clippy::too_many_arguments)]
@@ -487,7 +546,14 @@ impl Timelock for TrustlinedTimelock {
             predecessor,
             salt,
         };
-        schedule_operation(e, &operation, delay)
+        drop_if_expired(e, &hash_operation(e, &operation));
+        let id = schedule_operation(e, &operation, delay);
+        // Saturates, so that a huge grace period means no expiration
+        let expiration = get_operation_ledger(e, &id).saturating_add(grace_period(e));
+        e.storage()
+            .persistent()
+            .set(&DataKey::Expiration(id.clone()), &expiration);
+        id
     }
 
     fn execute(
@@ -512,11 +578,13 @@ impl Timelock for TrustlinedTimelock {
             predecessor,
             salt,
         };
+        drop_if_expired(e, &hash_operation(e, &operation));
         execute_operation(e, &operation)
     }
 
     #[only_role(canceller, "canceller")]
     fn cancel(e: &Env, operation_id: BytesN<32>, canceller: Address) {
+        drop_if_expired(e, &operation_id);
         cancel_operation(e, &operation_id);
     }
 
@@ -560,6 +628,24 @@ fn default_delay(e: &Env) -> u32 {
 
 fn escape_delay(e: &Env) -> u32 {
     e.storage().instance().get(&DataKey::EscapeDelay).unwrap()
+}
+
+fn grace_period(e: &Env) -> u32 {
+    e.storage().instance().get(&DataKey::GracePeriod).unwrap()
+}
+
+fn store_grace_period(e: &Env, old_period: u32, new_period: u32) {
+    if new_period < MIN_GRACE_PERIOD {
+        panic_with_error!(e, TrustlinedTimelockError::InvalidGracePeriod);
+    }
+    GracePeriodChanged {
+        old_period,
+        new_period,
+    }
+    .publish(e);
+    e.storage()
+        .instance()
+        .set(&DataKey::GracePeriod, &new_period);
 }
 
 fn set_config(e: &Env, target: &Address, function: &Symbol, delay: u32, trustline_required: bool) {
@@ -635,6 +721,27 @@ fn config_args(e: &Env, args: &Vec<Val>) -> (Address, Symbol) {
     match (target, function) {
         (Some(target), Some(function)) => (target, function),
         _ => panic_with_error!(e, TrustlinedTimelockError::InvalidConfigArgs),
+    }
+}
+
+/// Last ledger at which a scheduled operation can be executed.
+fn expiration(e: &Env, operation_id: &BytesN<32>) -> u32 {
+    let key = DataKey::Expiration(operation_id.clone());
+    e.storage().persistent().get(&key).unwrap()
+}
+
+/// Whether an operation stayed ready for more than its grace period without being executed.
+fn is_expired(e: &Env, operation_id: &BytesN<32>) -> bool {
+    get_operation_state(e, operation_id) == OperationState::Ready
+        && e.ledger().sequence() > expiration(e, operation_id)
+}
+
+/// Forgets an expired operation, so that it counts as never scheduled.
+fn drop_if_expired(e: &Env, operation_id: &BytesN<32>) {
+    if is_expired(e, operation_id) {
+        e.storage()
+            .persistent()
+            .remove(&TimelockStorageKey::OperationLedger(operation_id.clone()));
     }
 }
 

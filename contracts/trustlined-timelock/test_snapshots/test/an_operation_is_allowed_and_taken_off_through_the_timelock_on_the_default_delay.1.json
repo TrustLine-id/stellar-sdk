@@ -284,6 +284,60 @@
               "key": {
                 "vec": [
                   {
+                    "symbol": "Expiration"
+                  },
+                  {
+                    "bytes": "634e5672e4c352a523fbabecebe135cb27bf18acd3209c719bdf219623b3f59d"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "u32": 518500
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 4095
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "Expiration"
+                  },
+                  {
+                    "bytes": "f848c76863a8b9fda677145ff7e967fe85178469c898db038c5b715bb611a63d"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "u32": 518520
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 4195
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM",
+              "key": {
+                "vec": [
+                  {
                     "symbol": "HasRole"
                   },
                   {
@@ -419,7 +473,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 518400
       },
       {
         "entry": {
@@ -446,7 +500,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4195
+        "live_until": 518500
       },
       {
         "entry": {
@@ -762,6 +816,18 @@
                       },
                       "val": {
                         "u32": 1000
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
+                            "symbol": "GracePeriod"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u32": 518400
                       }
                     },
                     {

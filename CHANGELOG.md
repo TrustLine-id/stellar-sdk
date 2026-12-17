@@ -21,7 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the constructor can veto any operation. `execute_now` runs an operation configured with a zero
   delay right away, in one call, when the floor is zero too, so that the timelock can also stand in
   front of roles that act at once, as a firewall does (`#5007` for operations that must be
-  scheduled). No change to the `trustline-sdk` crate.
+  scheduled). A ready operation that is not executed within the grace period (`grace_period`, at least
+  7 days, 30 days recommended) expires: it is as if it had never been scheduled, so that a forgotten
+  one cannot be executed much later. The expiration is set when the operation is scheduled
+  (`get_expiration`), so `set_grace_period` applies only to the operations scheduled afterwards. No change to the `trustline-sdk` crate.
 
 ### Security
 

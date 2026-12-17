@@ -12,13 +12,14 @@ use stellar_governance::timelock::{OperationState, TimelockError};
 
 use crate::{
     CallExecutedNow, OperationConfig, OperationMeta, OperationRequirements, TrustlinedTimelock,
-    TrustlinedTimelockClient, TrustlinedTimelockError,
+    TrustlinedTimelockClient, TrustlinedTimelockError, MIN_GRACE_PERIOD,
 };
 
 const MIN: u32 = 10;
 const DEFAULT: u32 = 100;
 const SHORT: u32 = 20;
 const ESCAPE: u32 = 1_000;
+const GRACE: u32 = 518_400;
 
 #[contracttype]
 enum TargetKey {
@@ -109,6 +110,7 @@ fn setup_with(
             min,
             default,
             ESCAPE,
+            GRACE,
             vec![&e, proposer.clone()],
             if open_execution {
                 Vec::new(&e)
@@ -164,6 +166,12 @@ fn unpause_config(e: &Env, target: &Address) -> Vec<OperationConfig> {
             trustline_required: false,
         },
     ]
+}
+
+/// Mainnet's minimum lifetime of persistent entries (about 120 days), longer than the grace period;
+/// the test environment's default is much shorter.
+fn use_mainnet_entry_lifetime(e: &Env) {
+    e.ledger().set_min_persistent_entry_ttl(2_073_600);
 }
 
 fn advance(e: &Env, ledgers: u32) {
@@ -359,6 +367,168 @@ fn configured_operation_without_trustline_uses_its_own_delay() {
 }
 
 #[test]
+fn a_ready_operation_expires_when_it_is_not_executed_within_the_grace_period() {
+    let s = setup(unpause_config);
+    let e = &s.e;
+    use_mainnet_entry_lifetime(e);
+    let (t, f, args) = (
+        s.target.address.clone(),
+        sym(e, "unpause"),
+        Vec::<Val>::new(e),
+    );
+    let executor = Some(s.executor.clone());
+    let wrong_state = Error::from_contract_error(TimelockError::InvalidOperationState as u32);
+    assert_eq!(s.timelock.get_grace_period(), GRACE);
+
+    // Expired: neither executed nor cancelled any more, as if it had never been scheduled
+    let id = s
+        .timelock
+        .schedule(&t, &f, &args, &zero(e), &zero(e), &SHORT, &s.proposer);
+    assert_eq!(
+        s.timelock.get_expiration(&id),
+        e.ledger().sequence() + SHORT + GRACE
+    );
+    advance(e, SHORT + GRACE + 1);
+    assert_eq!(s.timelock.get_operation_state(&id), OperationState::Unset);
+    assert_eq!(s.timelock.get_expiration(&id), 0);
+    assert_eq!(
+        s.timelock
+            .try_execute(&t, &f, &args, &zero(e), &zero(e), &executor)
+            .err(),
+        Some(Ok(wrong_state))
+    );
+    assert_eq!(
+        s.timelock.try_cancel(&id, &s.proposer).err(),
+        Some(Ok(wrong_state))
+    );
+    assert!(s.target.paused());
+
+    // It can be scheduled again, with its delay, and executed until the end of the grace period
+    assert_eq!(
+        s.timelock
+            .schedule(&t, &f, &args, &zero(e), &zero(e), &SHORT, &s.proposer),
+        id
+    );
+    assert_eq!(
+        s.timelock
+            .try_execute(&t, &f, &args, &zero(e), &zero(e), &executor)
+            .err(),
+        Some(Ok(wrong_state))
+    );
+    advance(e, SHORT + GRACE);
+    assert_eq!(s.timelock.get_operation_state(&id), OperationState::Ready);
+    s.timelock
+        .execute(&t, &f, &args, &zero(e), &zero(e), &executor);
+    assert!(!s.target.paused());
+
+    // An executed operation stays done
+    advance(e, 2 * GRACE);
+    assert_eq!(s.timelock.get_operation_state(&id), OperationState::Done);
+}
+
+#[test]
+fn the_grace_period_changes_for_the_operations_scheduled_afterwards_only() {
+    let s = setup(unpause_config);
+    let e = &s.e;
+    use_mainnet_entry_lifetime(e);
+    let (t, f, args) = (
+        s.target.address.clone(),
+        sym(e, "unpause"),
+        Vec::<Val>::new(e),
+    );
+    let schedule = |n: u8| {
+        let salt = BytesN::from_array(e, &[n; 32]);
+        s.timelock
+            .schedule(&t, &f, &args, &zero(e), &salt, &SHORT, &s.proposer)
+    };
+    assert_eq!(
+        s.timelock.get_operation_requirements(
+            &s.timelock.address,
+            &sym(e, "set_grace_period"),
+            &vec![e, (2 * GRACE).into_val(e)]
+        ),
+        OperationRequirements {
+            delay: DEFAULT,
+            trustline_required: true
+        }
+    );
+
+    // Lengthening it does not revive an expired operation
+    let expired = schedule(1);
+    advance(e, SHORT + GRACE + 1);
+    s.timelock.set_grace_period(&(2 * GRACE));
+    assert_eq!(s.timelock.get_grace_period(), 2 * GRACE);
+    assert_eq!(
+        s.timelock.get_operation_state(&expired),
+        OperationState::Unset
+    );
+
+    // Shortening it does not shorten an operation already scheduled
+    let before = schedule(2);
+    s.timelock.set_grace_period(&MIN_GRACE_PERIOD);
+    let after = schedule(3);
+    let ready = e.ledger().sequence() + SHORT;
+    assert_eq!(s.timelock.get_expiration(&before), ready + 2 * GRACE);
+    assert_eq!(s.timelock.get_expiration(&after), ready + MIN_GRACE_PERIOD);
+    advance(e, SHORT + MIN_GRACE_PERIOD + 1);
+    assert_eq!(
+        s.timelock.get_operation_state(&before),
+        OperationState::Ready
+    );
+    assert_eq!(
+        s.timelock.get_operation_state(&after),
+        OperationState::Unset
+    );
+
+    // Too short, it could block the timelock for good
+    assert_eq!(
+        s.timelock
+            .try_set_grace_period(&(MIN_GRACE_PERIOD - 1))
+            .err(),
+        Some(Ok(contract_error(
+            TrustlinedTimelockError::InvalidGracePeriod
+        )))
+    );
+
+    // Huge, it means no expiration
+    s.timelock.set_grace_period(&u32::MAX);
+    let forever = schedule(4);
+    assert_eq!(s.timelock.get_expiration(&forever), u32::MAX);
+    advance(e, SHORT);
+    assert_eq!(
+        s.timelock.get_operation_state(&forever),
+        OperationState::Ready
+    );
+}
+
+#[test]
+fn an_operation_waiting_for_an_expired_one_cannot_be_executed() {
+    let s = setup(unpause_config);
+    let e = &s.e;
+    use_mainnet_entry_lifetime(e);
+    let (t, f, args) = (
+        s.target.address.clone(),
+        sym(e, "unpause"),
+        Vec::<Val>::new(e),
+    );
+    let first = s
+        .timelock
+        .schedule(&t, &f, &args, &zero(e), &zero(e), &SHORT, &s.proposer);
+    advance(e, SHORT + GRACE + 1);
+    s.timelock
+        .schedule(&t, &f, &args, &first, &zero(e), &SHORT, &s.proposer);
+    advance(e, SHORT);
+    assert_eq!(
+        s.timelock
+            .try_execute(&t, &f, &args, &first, &zero(e), &Some(s.executor.clone()))
+            .err(),
+        Some(Ok(Error::from_contract_error(
+            TimelockError::UnexecutedPredecessor as u32
+        )))
+    );
+}
+
+#[test]
 fn configured_delay_never_goes_below_the_floor() {
     let s = setup(|e, t| {
         vec![
@@ -429,6 +599,7 @@ fn the_timelock_cannot_be_configured_for_itself() {
             MIN,
             DEFAULT,
             ESCAPE,
+            GRACE,
             Vec::<Address>::new(&e),
             Vec::<Address>::new(&e),
             Vec::<Address>::new(&e),
@@ -499,6 +670,7 @@ fn reconfiguring_an_operation_needs_its_current_delay() {
 fn self_administration_runs_once_the_operation_is_ready() {
     let s = setup(set_value_config);
     let e = &s.e;
+    use_mainnet_entry_lifetime(e);
     let self_ = s.timelock.address.clone();
     let f = sym(e, "set_default_delay");
     let args = vec![e, 50u32.into_val(e)];
@@ -520,6 +692,19 @@ fn self_administration_runs_once_the_operation_is_ready() {
     ];
 
     // Not scheduled: refused
+    assert!(e
+        .try_invoke_contract_check_auth::<TimelockError>(
+            &self_,
+            &BytesN::random(e),
+            meta.clone().into_val(e),
+            &contexts
+        )
+        .is_err());
+
+    // Expired: refused too
+    s.timelock
+        .schedule(&self_, &f, &args, &zero(e), &zero(e), &DEFAULT, &s.proposer);
+    advance(e, DEFAULT + GRACE + 1);
     assert!(e
         .try_invoke_contract_check_auth::<TimelockError>(
             &self_,
@@ -559,6 +744,7 @@ fn admin_functions_cannot_be_called_outside_the_timelock() {
         .is_err());
     assert!(s.timelock.try_update_delay(&0, &s.proposer).is_err());
     assert!(s.timelock.try_set_escape_delay(&ESCAPE).is_err());
+    assert!(s.timelock.try_set_grace_period(&GRACE).is_err());
 }
 
 #[test]
@@ -618,6 +804,7 @@ fn default_delay_and_floor_stay_ordered() {
                 DEFAULT,
                 MIN,
                 ESCAPE,
+                GRACE,
                 Vec::<Address>::new(&e),
                 Vec::<Address>::new(&e),
                 Vec::<Address>::new(&e),
@@ -629,7 +816,7 @@ fn default_delay_and_floor_stay_ordered() {
     assert!(result.is_err());
 }
 
-fn deploy_with_delays(e: &Env, default: u32, escape: u32) -> bool {
+fn deploy_with_delays(e: &Env, default: u32, escape: u32, grace: u32) -> bool {
     let engine = e.register(MockValidationEngine, (true,));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         e.register(
@@ -638,6 +825,7 @@ fn deploy_with_delays(e: &Env, default: u32, escape: u32) -> bool {
                 MIN,
                 default,
                 escape,
+                grace,
                 Vec::<Address>::new(e),
                 Vec::<Address>::new(e),
                 Vec::<Address>::new(e),
@@ -650,10 +838,22 @@ fn deploy_with_delays(e: &Env, default: u32, escape: u32) -> bool {
 }
 
 #[test]
+fn the_grace_period_is_at_least_its_minimum_at_deployment() {
+    let e = Env::default();
+    assert!(!deploy_with_delays(
+        &e,
+        DEFAULT,
+        ESCAPE,
+        MIN_GRACE_PERIOD - 1
+    ));
+    assert!(deploy_with_delays(&e, DEFAULT, ESCAPE, MIN_GRACE_PERIOD));
+}
+
+#[test]
 fn escape_delay_stays_at_least_the_default_delay() {
     let e = Env::default();
-    assert!(!deploy_with_delays(&e, DEFAULT, DEFAULT - 1));
-    assert!(deploy_with_delays(&e, DEFAULT, DEFAULT));
+    assert!(!deploy_with_delays(&e, DEFAULT, DEFAULT - 1, GRACE));
+    assert!(deploy_with_delays(&e, DEFAULT, DEFAULT, GRACE));
 
     let s = setup(set_value_config);
     assert_eq!(s.timelock.get_escape_delay(), ESCAPE);
@@ -844,6 +1044,8 @@ fn the_settings_need_the_timelocks_own_authorization() {
     s.timelock.set_default_delay(&50);
     assert_eq!(e.auths()[0].0, self_);
     s.timelock.set_escape_delay(&ESCAPE);
+    assert_eq!(e.auths()[0].0, self_);
+    s.timelock.set_grace_period(&GRACE);
     assert_eq!(e.auths()[0].0, self_);
     s.timelock.update_delay(&MIN, &s.proposer);
     assert_eq!(e.auths()[0].0, self_);

@@ -224,6 +224,33 @@
               "key": {
                 "vec": [
                   {
+                    "symbol": "Expiration"
+                  },
+                  {
+                    "bytes": "86a157088adcf5c2c14ae02e3c51c19a1f8197be104c28166625058039456fdc"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "u32": 518500
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 4095
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM",
+              "key": {
+                "vec": [
+                  {
                     "symbol": "HasRole"
                   },
                   {
@@ -359,7 +386,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 518500
+        "live_until": 518400
       },
       {
         "entry": {
@@ -710,6 +737,18 @@
                       },
                       "val": {
                         "u32": 1000
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
+                            "symbol": "GracePeriod"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u32": 518400
                       }
                     },
                     {
