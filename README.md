@@ -284,7 +284,7 @@ Protect a third-party contract **without** embedding Trustline in the target. Se
 2. Operate the target only through the firewall
 3. Firewall runs Trustline, then CPI-forwards to the target
 
-When a protocol has several distinct roles, deploy **one firewall per role** — each with its own operators and Trustline validation — rather than a single shared forwarder for all roles. To give a role delays, cancellers or an escape hatch as well, put a [Trustline-protected timelock](#immediate-operations) in front of it instead.
+When a protocol has several distinct roles, deploy **one firewall per role** — each with its own operators and Trustline validation — rather than a single shared forwarder for all roles. To give a role delays, cancellers or an escape hatch as well, give it to a [Trustline-protected timelock](#trustline-protected-timelock) instead of a firewall.
 
 #### Access model
 
@@ -293,6 +293,8 @@ When a protocol has several distinct roles, deploy **one firewall per role** —
 | **`owner`** | Single admin — `set_target`, `set_owner`, `set_operator`, `set_public_forward` (all Trustline-protected) |
 | **`is_operator`** | Addresses allowed on `forward` when `public_forward` is false |
 | **`public_forward`** | When `true`, any authenticated initiator may `forward` (still Trustline-gated) |
+
+The owner must be an account that can authenticate with Trustline, **not a timelock**: its functions need a proof for the owner itself. A timelock could not obtain one, and the firewall's settings, its owner included, would be locked. This concerns the firewall's owner only: the admin of its Validation Engine can be a timelock.
 
 The owner is **not** an operator by default.
 
@@ -319,6 +321,8 @@ firewall.forward(
 OpenZeppelin's timelock controller (`stellar-governance` 0.8) whose `schedule` needs a Trustline proof for the proposer, with a delay and a Trustline requirement per operation. See [`contracts/trustlined-timelock`](contracts/trustlined-timelock).
 
 Make it the admin of your protected contracts and of their Validation Engine. Their admin functions then need no `require_trustline!` of their own, since a timelock or a multisig could not obtain a proof as sender. Trustline checks the **proposer** when an operation is scheduled, and the proof covers the whole `schedule` call (target, function, args, predecessor, salt, delay). Proposers must therefore be accounts that can authenticate with Trustline.
+
+Do not give the timelock a role whose functions call `require_trustline!` themselves: they would ask for a proof for the timelock, which cannot obtain one, and could no longer be called. This is the case of the owner of a [Trustline Firewall](#trustline-firewall-access-controlled-gateway). The timelock does not administer a firewall, it **replaces** it: give it directly the role that the firewall would hold on the target (see [Immediate operations](#immediate-operations) for the operations that must act at once).
 
 The timelock acts only where it was set up to: an operation, identified by its target contract and function name, can be scheduled only if it is configured, with a delay (in ledgers) and a Trustline requirement. Operations on the timelock itself are always possible.
 

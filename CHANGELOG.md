@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hash, register the contract on the Onboarding Portal, get the account's client id, call the
   WebSDK's `validate()` right before the invocation, and what `Error(Contract, #5)` means when there
   is no proof.
+- A timelock must not own a `trustline-firewall`, whose settings would be locked: the timelock
+  replaces the firewall instead.
 
 ## [0.3.0] - 2026-12-10
 

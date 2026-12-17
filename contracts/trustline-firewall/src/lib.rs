@@ -6,7 +6,9 @@
 //! invoked on a fixed `target` via CPI (regular call, not delegate).
 //!
 //! Access model:
-//! - `owner` — single admin (`set_target`, `set_owner`, `set_operator`, `set_public_forward`)
+//! - `owner` — single admin (`set_target`, `set_owner`, `set_operator`, `set_public_forward`). These
+//!   need a Trustline proof for the owner, so it must be an account that can authenticate with
+//!   Trustline: a timelock could never call them.
 //! - `is_operator` — addresses allowed on the protected `forward` path
 //! - `public_forward` — when true, any authenticated initiator may `forward` (still Trustline-gated)
 //!
@@ -39,7 +41,8 @@ enum DataKey {
 impl TrustlineFirewall {
     /// Deploy the firewall in front of `target`.
     ///
-    /// Pass the already deployed Validation Engine instance address.
+    /// Pass the already deployed Validation Engine instance address. `initial_owner` must not be a
+    /// timelock (see above).
     pub fn __constructor(
         env: Env,
         target: Address,

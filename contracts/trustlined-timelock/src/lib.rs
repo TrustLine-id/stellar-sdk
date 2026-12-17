@@ -13,6 +13,10 @@
 //! args, predecessor, salt, delay). Proposers are therefore accounts that can authenticate with
 //! Trustline.
 //!
+//! Not meant to own a contract whose admin functions still run `require_trustline!`, such as a
+//! Trustline Firewall: they would need a proof for the timelock itself, which cannot obtain one. The
+//! timelock replaces the firewall, with the role it holds on the target.
+//!
 //! # Delays (in ledgers)
 //!
 //! - `get_min_delay` (OpenZeppelin) is the floor: no operation can be scheduled with a shorter delay.
