@@ -30,7 +30,7 @@
                       "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM"
                     },
                     {
-                      "u32": 1100
+                      "u32": 35560
                     }
                   ]
                 },
@@ -41,7 +41,7 @@
                   "bytes": "0000000000000000000000000000000000000000000000000000000000000000"
                 },
                 {
-                  "u32": 100
+                  "u32": 34560
                 },
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
@@ -61,11 +61,11 @@
   ],
   "ledger": {
     "protocol_version": 28,
-    "sequence_number": 100,
+    "sequence_number": 34560,
     "timestamp": 0,
     "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
     "base_reserve": 0,
-    "min_persistent_entry_ttl": 4096,
+    "min_persistent_entry_ttl": 2073600,
     "min_temp_entry_ttl": 16,
     "max_entry_ttl": 6312000,
     "ledger_entries": [
@@ -123,7 +123,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -157,7 +157,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 1555200
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -172,19 +172,19 @@
                     "symbol": "Expiration"
                   },
                   {
-                    "bytes": "c1fe3367ba2652cf5464fede04e57c9edefb9f5a802fdae1b49d3943c26a68d5"
+                    "bytes": "b456850d67cd8c1a29dafab5b18c9b635c41e4a8f43249d3da9cd6d65bcedc86"
                   }
                 ]
               },
               "durability": "persistent",
               "val": {
-                "u32": 518500
+                "u32": 552960
               }
             }
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -214,7 +214,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -244,7 +244,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 1555200
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -274,7 +274,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -304,7 +304,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -319,19 +319,19 @@
                     "symbol": "OperationLedger"
                   },
                   {
-                    "bytes": "c1fe3367ba2652cf5464fede04e57c9edefb9f5a802fdae1b49d3943c26a68d5"
+                    "bytes": "b456850d67cd8c1a29dafab5b18c9b635c41e4a8f43249d3da9cd6d65bcedc86"
                   }
                 ]
               },
               "durability": "persistent",
               "val": {
-                "u32": 100
+                "u32": 34560
               }
             }
           },
           "ext": "v0"
         },
-        "live_until": 518400
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -375,7 +375,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -419,7 +419,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -463,7 +463,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -507,7 +507,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -534,7 +534,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -561,7 +561,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -588,7 +588,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -646,7 +646,7 @@
                               "symbol": "delay"
                             },
                             "val": {
-                              "u32": 100
+                              "u32": 34560
                             }
                           },
                           {
@@ -669,7 +669,7 @@
                         ]
                       },
                       "val": {
-                        "u32": 100
+                        "u32": 34560
                       }
                     },
                     {
@@ -681,7 +681,7 @@
                         ]
                       },
                       "val": {
-                        "u32": 1000
+                        "u32": 120960
                       }
                     },
                     {
@@ -763,7 +763,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -777,7 +777,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -805,7 +805,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       }
     ]
   },

@@ -30,7 +30,7 @@
                 {
                   "vec": [
                     {
-                      "u32": 50
+                      "u32": 17280
                     }
                   ]
                 },
@@ -41,7 +41,7 @@
                   "bytes": "0000000000000000000000000000000000000000000000000000000000000000"
                 },
                 {
-                  "u32": 100
+                  "u32": 34560
                 },
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
@@ -60,7 +60,7 @@
     "timestamp": 0,
     "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
     "base_reserve": 0,
-    "min_persistent_entry_ttl": 4096,
+    "min_persistent_entry_ttl": 2073600,
     "min_temp_entry_ttl": 16,
     "max_entry_ttl": 6312000,
     "ledger_entries": [
@@ -118,7 +118,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -152,7 +152,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 1555200
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -167,19 +167,19 @@
                     "symbol": "Expiration"
                   },
                   {
-                    "bytes": "cc79a6de36f2c4dbdc95e09045bc62904b200cdacc30d5647b6a186a2098f9df"
+                    "bytes": "6a08f7cc1a69fccf7e4d6cb14e218af0d11d3f3b38ff080f537ee951d51306e8"
                   }
                 ]
               },
               "durability": "persistent",
               "val": {
-                "u32": 518500
+                "u32": 552960
               }
             }
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -209,7 +209,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -239,7 +239,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 1555200
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -269,7 +269,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -299,7 +299,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -314,19 +314,19 @@
                     "symbol": "OperationLedger"
                   },
                   {
-                    "bytes": "cc79a6de36f2c4dbdc95e09045bc62904b200cdacc30d5647b6a186a2098f9df"
+                    "bytes": "6a08f7cc1a69fccf7e4d6cb14e218af0d11d3f3b38ff080f537ee951d51306e8"
                   }
                 ]
               },
               "durability": "persistent",
               "val": {
-                "u32": 100
+                "u32": 34560
               }
             }
           },
           "ext": "v0"
         },
-        "live_until": 518400
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -370,7 +370,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -414,7 +414,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -458,7 +458,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -502,7 +502,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -529,7 +529,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -556,7 +556,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -583,7 +583,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -641,7 +641,7 @@
                               "symbol": "delay"
                             },
                             "val": {
-                              "u32": 100
+                              "u32": 34560
                             }
                           },
                           {
@@ -664,7 +664,7 @@
                         ]
                       },
                       "val": {
-                        "u32": 100
+                        "u32": 34560
                       }
                     },
                     {
@@ -676,7 +676,7 @@
                         ]
                       },
                       "val": {
-                        "u32": 1000
+                        "u32": 120960
                       }
                     },
                     {
@@ -758,7 +758,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -772,7 +772,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       },
       {
         "entry": {
@@ -800,7 +800,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 4095
+        "live_until": 2073599
       }
     ]
   },
@@ -817,7 +817,7 @@
                 "symbol": "operation_scheduled"
               },
               {
-                "bytes": "cc79a6de36f2c4dbdc95e09045bc62904b200cdacc30d5647b6a186a2098f9df"
+                "bytes": "6a08f7cc1a69fccf7e4d6cb14e218af0d11d3f3b38ff080f537ee951d51306e8"
               },
               {
                 "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
@@ -832,7 +832,7 @@
                   "val": {
                     "vec": [
                       {
-                        "u32": 50
+                        "u32": 17280
                       }
                     ]
                   }
@@ -842,7 +842,7 @@
                     "symbol": "delay"
                   },
                   "val": {
-                    "u32": 100
+                    "u32": 34560
                   }
                 },
                 {

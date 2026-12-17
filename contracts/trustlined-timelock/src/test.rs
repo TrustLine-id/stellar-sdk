@@ -12,13 +12,13 @@ use stellar_governance::timelock::{OperationState, TimelockError};
 
 use crate::{
     CallExecutedNow, OperationConfig, OperationMeta, OperationRequirements, TrustlinedTimelock,
-    TrustlinedTimelockClient, TrustlinedTimelockError, MIN_GRACE_PERIOD,
+    TrustlinedTimelockClient, TrustlinedTimelockError, MIN_DEFAULT_DELAY, MIN_GRACE_PERIOD,
 };
 
 const MIN: u32 = 10;
-const DEFAULT: u32 = 100;
+const DEFAULT: u32 = 34_560;
 const SHORT: u32 = 20;
-const ESCAPE: u32 = 1_000;
+const ESCAPE: u32 = 120_960;
 const GRACE: u32 = 518_400;
 
 #[contracttype]
@@ -97,6 +97,7 @@ fn setup_with(
 ) -> Setup {
     let e = Env::default();
     e.mock_all_auths();
+    use_mainnet_entry_lifetime(&e);
     let proposer = Address::generate(&e);
     let executor = Address::generate(&e);
     let canceller = Address::generate(&e);
@@ -168,7 +169,7 @@ fn unpause_config(e: &Env, target: &Address) -> Vec<OperationConfig> {
     ]
 }
 
-/// Mainnet's minimum lifetime of persistent entries (about 120 days), longer than the grace period;
+/// Mainnet's minimum lifetime of persistent entries (about 120 days), longer than the delays and the grace period;
 /// the test environment's default is much shorter.
 fn use_mainnet_entry_lifetime(e: &Env) {
     e.ledger().set_min_persistent_entry_ttl(2_073_600);
@@ -370,7 +371,6 @@ fn configured_operation_without_trustline_uses_its_own_delay() {
 fn a_ready_operation_expires_when_it_is_not_executed_within_the_grace_period() {
     let s = setup(unpause_config);
     let e = &s.e;
-    use_mainnet_entry_lifetime(e);
     let (t, f, args) = (
         s.target.address.clone(),
         sym(e, "unpause"),
@@ -430,7 +430,6 @@ fn a_ready_operation_expires_when_it_is_not_executed_within_the_grace_period() {
 fn the_grace_period_changes_for_the_operations_scheduled_afterwards_only() {
     let s = setup(unpause_config);
     let e = &s.e;
-    use_mainnet_entry_lifetime(e);
     let (t, f, args) = (
         s.target.address.clone(),
         sym(e, "unpause"),
@@ -505,7 +504,6 @@ fn the_grace_period_changes_for_the_operations_scheduled_afterwards_only() {
 fn an_operation_waiting_for_an_expired_one_cannot_be_executed() {
     let s = setup(unpause_config);
     let e = &s.e;
-    use_mainnet_entry_lifetime(e);
     let (t, f, args) = (
         s.target.address.clone(),
         sym(e, "unpause"),
@@ -557,7 +555,7 @@ fn operations_on_the_timelock_need_a_proof_and_the_default_delay() {
     let (t, f, args) = (
         s.timelock.address.clone(),
         sym(e, "set_default_delay"),
-        vec![e, 50u32.into_val(e)],
+        vec![e, MIN_DEFAULT_DELAY.into_val(e)],
     );
 
     assert_eq!(
@@ -617,7 +615,7 @@ fn reconfiguring_an_operation_needs_its_current_delay() {
             OperationConfig {
                 target: t.clone(),
                 function: sym(e, "set_value"),
-                delay: 700,
+                delay: 50_000,
                 trustline_required: true,
             },
         ]
@@ -636,7 +634,7 @@ fn reconfiguring_an_operation_needs_its_current_delay() {
     assert_eq!(
         s.timelock.get_operation_requirements(&self_, &f, &lower),
         OperationRequirements {
-            delay: 700,
+            delay: 50_000,
             trustline_required: true
         }
     );
@@ -653,7 +651,7 @@ fn reconfiguring_an_operation_needs_its_current_delay() {
         Err(Ok(contract_error(TrustlinedTimelockError::DelayTooShort)))
     );
     s.timelock
-        .schedule(&self_, &f, &lower, &zero(e), &zero(e), &700, &s.proposer);
+        .schedule(&self_, &f, &lower, &zero(e), &zero(e), &50_000, &s.proposer);
 
     // Malformed arguments are refused instead of falling back to the default delay
     let garbage = vec![e, 1u32.into_val(e)];
@@ -670,10 +668,9 @@ fn reconfiguring_an_operation_needs_its_current_delay() {
 fn self_administration_runs_once_the_operation_is_ready() {
     let s = setup(set_value_config);
     let e = &s.e;
-    use_mainnet_entry_lifetime(e);
     let self_ = s.timelock.address.clone();
     let f = sym(e, "set_default_delay");
-    let args = vec![e, 50u32.into_val(e)];
+    let args = vec![e, MIN_DEFAULT_DELAY.into_val(e)];
     let meta = vec![
         e,
         OperationMeta {
@@ -733,7 +730,10 @@ fn admin_functions_cannot_be_called_outside_the_timelock() {
     let s = setup(set_value_config);
     let e = &s.e;
     e.set_auths(&[]);
-    assert!(s.timelock.try_set_default_delay(&50).is_err());
+    assert!(s
+        .timelock
+        .try_set_default_delay(&MIN_DEFAULT_DELAY)
+        .is_err());
     assert!(s
         .timelock
         .try_set_operation_config(&s.target.address, &sym(e, "set_value"), &0, &false)
@@ -793,36 +793,13 @@ fn a_canceller_vetoes_but_cannot_schedule() {
     assert_eq!(s.timelock.get_operation_state(&id), OperationState::Unset);
 }
 
-#[test]
-fn default_delay_and_floor_stay_ordered() {
-    let e = Env::default();
-    let engine = e.register(MockValidationEngine, (true,));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        e.register(
-            TrustlinedTimelock,
-            (
-                DEFAULT,
-                MIN,
-                ESCAPE,
-                GRACE,
-                Vec::<Address>::new(&e),
-                Vec::<Address>::new(&e),
-                Vec::<Address>::new(&e),
-                Vec::<OperationConfig>::new(&e),
-                engine.clone(),
-            ),
-        )
-    }));
-    assert!(result.is_err());
-}
-
-fn deploy_with_delays(e: &Env, default: u32, escape: u32, grace: u32) -> bool {
+fn deploy_with_delays(e: &Env, min: u32, default: u32, escape: u32, grace: u32) -> bool {
     let engine = e.register(MockValidationEngine, (true,));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         e.register(
             TrustlinedTimelock,
             (
-                MIN,
+                min,
                 default,
                 escape,
                 grace,
@@ -838,22 +815,61 @@ fn deploy_with_delays(e: &Env, default: u32, escape: u32, grace: u32) -> bool {
 }
 
 #[test]
+fn the_default_delay_is_at_least_one_day_and_the_floor() {
+    let e = Env::default();
+    assert!(!deploy_with_delays(&e, 0, 0, ESCAPE, GRACE));
+    assert!(!deploy_with_delays(
+        &e,
+        0,
+        MIN_DEFAULT_DELAY - 1,
+        ESCAPE,
+        GRACE
+    ));
+    assert!(deploy_with_delays(&e, 0, MIN_DEFAULT_DELAY, ESCAPE, GRACE));
+    assert!(!deploy_with_delays(&e, DEFAULT, DEFAULT - 1, ESCAPE, GRACE));
+    assert!(deploy_with_delays(&e, DEFAULT, DEFAULT, ESCAPE, GRACE));
+
+    let s = setup(set_value_config);
+    let refused = Err(Ok(contract_error(
+        TrustlinedTimelockError::InvalidDefaultDelay,
+    )));
+    for delay in [0, MIN_DEFAULT_DELAY - 1] {
+        assert_eq!(s.timelock.try_set_default_delay(&delay), refused);
+    }
+    s.timelock.update_delay(&DEFAULT, &s.proposer);
+    assert_eq!(
+        s.timelock.try_set_default_delay(&MIN_DEFAULT_DELAY),
+        refused
+    );
+    s.timelock.update_delay(&0, &s.proposer);
+    s.timelock.set_default_delay(&MIN_DEFAULT_DELAY);
+    assert_eq!(s.timelock.get_default_delay(), MIN_DEFAULT_DELAY);
+}
+
+#[test]
 fn the_grace_period_is_at_least_its_minimum_at_deployment() {
     let e = Env::default();
     assert!(!deploy_with_delays(
         &e,
+        MIN,
         DEFAULT,
         ESCAPE,
         MIN_GRACE_PERIOD - 1
     ));
-    assert!(deploy_with_delays(&e, DEFAULT, ESCAPE, MIN_GRACE_PERIOD));
+    assert!(deploy_with_delays(
+        &e,
+        MIN,
+        DEFAULT,
+        ESCAPE,
+        MIN_GRACE_PERIOD
+    ));
 }
 
 #[test]
 fn escape_delay_stays_at_least_the_default_delay() {
     let e = Env::default();
-    assert!(!deploy_with_delays(&e, DEFAULT, DEFAULT - 1, GRACE));
-    assert!(deploy_with_delays(&e, DEFAULT, DEFAULT, GRACE));
+    assert!(!deploy_with_delays(&e, MIN, DEFAULT, DEFAULT - 1, GRACE));
+    assert!(deploy_with_delays(&e, MIN, DEFAULT, DEFAULT, GRACE));
 
     let s = setup(set_value_config);
     assert_eq!(s.timelock.get_escape_delay(), ESCAPE);
@@ -1041,7 +1057,7 @@ fn the_settings_need_the_timelocks_own_authorization() {
     assert_eq!(e.auths()[0].0, self_);
     s.timelock.clear_operation_config(&t, &sym(e, "set_value"));
     assert_eq!(e.auths()[0].0, self_);
-    s.timelock.set_default_delay(&50);
+    s.timelock.set_default_delay(&MIN_DEFAULT_DELAY);
     assert_eq!(e.auths()[0].0, self_);
     s.timelock.set_escape_delay(&ESCAPE);
     assert_eq!(e.auths()[0].0, self_);
@@ -1075,7 +1091,7 @@ fn the_settings_need_the_timelocks_own_authorization() {
             "clear_operation_config",
             vec![e, t.into_val(e), f.into_val(e)],
         ),
-        ("set_default_delay", vec![e, MIN.into_val(e)]),
+        ("set_default_delay", vec![e, DEFAULT.into_val(e)]),
         ("set_escape_delay", vec![e, DEFAULT.into_val(e)]),
         (
             "update_delay",
@@ -1098,7 +1114,7 @@ fn the_settings_need_the_timelocks_own_authorization() {
             "{fn_name}"
         );
     }
-    assert_eq!(s.timelock.get_default_delay(), 50);
+    assert_eq!(s.timelock.get_default_delay(), MIN_DEFAULT_DELAY);
     assert_eq!(s.timelock.get_escape_delay(), ESCAPE);
 }
 
@@ -1219,8 +1235,7 @@ fn not_immediate<T>(result: Result<T, Result<Error, soroban_sdk::InvokeError>>) 
 
 #[test]
 fn execute_now_refuses_operations_that_must_be_scheduled() {
-    // Even when operations on the timelock itself need no delay
-    let s = setup_with(0, 0, true, |e, t| {
+    let s = setup_with(0, DEFAULT, true, |e, t| {
         vec![
             e,
             OperationConfig {
@@ -1259,7 +1274,7 @@ fn execute_now_refuses_operations_that_must_be_scheduled() {
     assert!(not_immediate(s.timelock.try_execute_now(
         &s.timelock.address,
         &sym(e, "set_default_delay"),
-        &vec![e, 0u32.into_val(e)],
+        &vec![e, MIN_DEFAULT_DELAY.into_val(e)],
         &s.proposer
     )));
 }

@@ -335,6 +335,8 @@ The timelock acts only where it was set up to: an operation, identified by its t
 | Not configured | **refused** (`#5008`), even on the escape delay | — |
 | `cancel` (proposers, cancellers), `execute` (executors, or anyone if there are none) | — | never |
 
+The default delay is at least 1 day (17,280 ledgers), at deployment and afterwards, so that cancellers always have the time to veto a change of the timelock's roles, delays or allowed operations. Otherwise one operation could set it to zero, and the next ones would act at once.
+
 A ready operation must be executed within the grace period, `get_grace_period()` (recommended: 30 days, about 518,400 ledgers; at least 7 days, 120,960 ledgers), or it expires: it is then as if it had never been scheduled, and it can be scheduled again with its full delay. A forgotten operation can therefore not be executed months later. The expiration is set when the operation is scheduled (`get_expiration(id)`): changing the grace period (`set_grace_period`) neither revives an expired operation nor shortens a scheduled one. An operation that waits for another one (`predecessor`) can be executed only if that one was.
 
 The allowed operations are passed to the constructor. After that, they change only through the timelock: allowing one takes the default delay, changing or removing one at least its current delay (`clear_operation_config` removes it).
@@ -349,7 +351,7 @@ Recommended configuration for a Validation Engine whose admin is the timelock. T
 | `accept_admin_transfer` | the default delay | **no**: it only completes a transfer the current admin started |
 | `unpause` | short | **no**: while the engine is paused it rejects every proof, so resuming must not need one |
 
-Constructor: `(min_delay, default_delay, escape_delay, grace_period, proposers, executors, cancellers, configs, validation_engine)`, delays in ledgers (about 5 seconds each: 48 hours ≈ 34,560 ledgers, 7 days ≈ 120,960 ledgers, 30 days ≈ 518,400 ledgers); `min_delay ≤ default_delay ≤ escape_delay`. Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay.
+Constructor: `(min_delay, default_delay, escape_delay, grace_period, proposers, executors, cancellers, configs, validation_engine)`, delays in ledgers (about 5 seconds each: 48 hours ≈ 34,560 ledgers, 7 days ≈ 120,960 ledgers, 30 days ≈ 518,400 ledgers); `min_delay ≤ default_delay ≤ escape_delay`, with a default delay of at least 1 day (17,280 ledgers). Proposers can also cancel; `cancellers` can only cancel, e.g. a multisig that can veto any operation during its delay.
 
 The timelock is its own admin, for good. Its settings (`set_operation_config`, `clear_operation_config`, `set_default_delay`, `set_escape_delay`, `set_grace_period`, `update_delay`) need its own authorization, so only a ready operation can change them. Its admin cannot be transferred, renounced or replaced per role (`transfer_admin_role`, `renounce_admin` and `set_role_admin` fail with `#5006`), so roles too change only through scheduled operations (`grant_role`, `revoke_role`). Otherwise one operation on the default delay could hand the admin to an outside account, which could then change roles at once, for example remove every canceller.
 

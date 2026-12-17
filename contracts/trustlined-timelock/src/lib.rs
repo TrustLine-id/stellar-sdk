@@ -20,8 +20,10 @@
 //! # Delays (in ledgers)
 //!
 //! - `get_min_delay` (OpenZeppelin) is the floor: no operation can be scheduled with a shorter delay.
-//! - `get_default_delay` applies to every operation on the timelock itself, including allowing an
-//!   operation.
+//! - `get_default_delay` (at least 1 day) applies to every operation on the timelock itself, including
+//!   allowing an operation. It can never be shorter, so that cancellers always have the time to veto a
+//!   change of roles or delays: otherwise one operation could set it to zero, and the next ones would
+//!   act at once.
 //! - `set_operation_config` allows one function of one target, with a delay (at least the floor) and
 //!   whether a Trustline proof is required, e.g. a short delay and no proof for `unpause` on a
 //!   Validation Engine. Any other operation is refused, even on the escape delay: the timelock acts
@@ -83,6 +85,10 @@ const PROPOSER_ROLE: Symbol = symbol_short!("proposer");
 const EXECUTOR_ROLE: Symbol = symbol_short!("executor");
 const CANCELLER_ROLE: Symbol = symbol_short!("canceller");
 
+/// Shortest default delay, in ledgers (about 1 day), at deployment and afterwards: the time cancellers
+/// always have to veto an operation on the timelock itself.
+pub const MIN_DEFAULT_DELAY: u32 = 17_280;
+
 /// Shortest grace period, in ledgers (about 7 days): below, operations could expire before anyone
 /// executes them, including the one that would lengthen it.
 pub const MIN_GRACE_PERIOD: u32 = 120_960;
@@ -97,7 +103,7 @@ pub enum TrustlinedTimelockError {
     DelayTooShort = 5001,
     /// Operations on the timelock itself cannot be configured.
     SelfOperationNotConfigurable = 5002,
-    /// The default delay is below the floor, or the floor above the default delay.
+    /// The default delay is below `MIN_DEFAULT_DELAY` or the floor, or the floor above the default delay.
     InvalidDefaultDelay = 5003,
     /// A scheduled `set_operation_config` / `clear_operation_config` does not start with a target and
     /// a function name.
@@ -263,7 +269,8 @@ impl CustomAccountInterface for TrustlinedTimelock {
 #[contractimpl]
 impl TrustlinedTimelock {
     /// * `min_delay` - Floor for every operation, in ledgers.
-    /// * `default_delay` - Delay of operations on the timelock itself; at least `min_delay`.
+    /// * `default_delay` - Delay of operations on the timelock itself; at least `MIN_DEFAULT_DELAY` and
+    ///   `min_delay` (e.g. 2 days, about 34,560 ledgers).
     /// * `escape_delay` - From this delay on, scheduling needs no Trustline proof; at least
     ///   `default_delay` (e.g. 7 days, about 120,960 ledgers).
     /// * `grace_period` - Time a ready operation can still be executed before it expires; at least
@@ -304,17 +311,7 @@ impl TrustlinedTimelock {
         }
         set_min_delay(e, min_delay);
 
-        if default_delay < min_delay {
-            panic_with_error!(e, TrustlinedTimelockError::InvalidDefaultDelay);
-        }
-        e.storage()
-            .instance()
-            .set(&DataKey::DefaultDelay, &default_delay);
-        DefaultDelayChanged {
-            old_delay: 0,
-            new_delay: default_delay,
-        }
-        .publish(e);
+        store_default_delay(e, 0, default_delay);
         if escape_delay < default_delay {
             panic_with_error!(e, TrustlinedTimelockError::InvalidEscapeDelay);
         }
@@ -419,23 +416,13 @@ impl TrustlinedTimelock {
     }
 
     /// Sets the delay of operations on the timelock itself. Only through the timelock; at least
-    /// `get_min_delay`, at most `get_escape_delay`.
+    /// `MIN_DEFAULT_DELAY` and `get_min_delay`, at most `get_escape_delay`.
     pub fn set_default_delay(e: &Env, new_delay: u32) {
         only_self(e);
-        if new_delay < get_min_delay(e) {
-            panic_with_error!(e, TrustlinedTimelockError::InvalidDefaultDelay);
-        }
         if new_delay > escape_delay(e) {
             panic_with_error!(e, TrustlinedTimelockError::InvalidEscapeDelay);
         }
-        DefaultDelayChanged {
-            old_delay: default_delay(e),
-            new_delay,
-        }
-        .publish(e);
-        e.storage()
-            .instance()
-            .set(&DataKey::DefaultDelay, &new_delay);
+        store_default_delay(e, default_delay(e), new_delay);
         bump_instance(e);
     }
 
@@ -471,7 +458,7 @@ impl TrustlinedTimelock {
     ///
     /// The caller must be a proposer, and an executor if executors are set. It needs a Trustline proof
     /// if the operation requires one, as for scheduling it. Operations on the timelock itself must
-    /// always be scheduled.
+    /// always be scheduled: their delay is never zero (`MIN_DEFAULT_DELAY`).
     #[only_role(proposer, "proposer")]
     pub fn execute_now(
         e: &Env,
@@ -481,13 +468,13 @@ impl TrustlinedTimelock {
         proposer: Address,
     ) -> Val {
         let required = requirements(e, &target, &function, &args);
-        if target == e.current_contract_address() || required.delay != 0 {
+        if required.delay != 0 {
             panic_with_error!(e, TrustlinedTimelockError::OperationNotImmediate);
         }
         if get_role_member_count(e, &EXECUTOR_ROLE) != 0 {
             ensure_role(e, &EXECUTOR_ROLE, &proposer);
         }
-        if required.trustline_required && escape_delay(e) > 0 {
+        if required.trustline_required {
             let env = e.clone();
             require_trustline!(env, proposer, 0, "execute_now"(target, function, args));
         }
@@ -636,6 +623,20 @@ fn escape_delay(e: &Env) -> u32 {
 
 fn grace_period(e: &Env) -> u32 {
     e.storage().instance().get(&DataKey::GracePeriod).unwrap()
+}
+
+fn store_default_delay(e: &Env, old_delay: u32, new_delay: u32) {
+    if new_delay < MIN_DEFAULT_DELAY.max(get_min_delay(e)) {
+        panic_with_error!(e, TrustlinedTimelockError::InvalidDefaultDelay);
+    }
+    DefaultDelayChanged {
+        old_delay,
+        new_delay,
+    }
+    .publish(e);
+    e.storage()
+        .instance()
+        .set(&DataKey::DefaultDelay, &new_delay);
 }
 
 fn store_grace_period(e: &Env, old_period: u32, new_period: u32) {
